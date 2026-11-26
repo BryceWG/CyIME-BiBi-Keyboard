@@ -10,6 +10,12 @@
     <string name="bibi_vendor_unsupported">The current BiBi recognizer does not accept audio from external keyboards.</string>
     <string name="bibi_timeout">BiBi Keyboard did not return a result in time.</string>
     <string name="bibi_recognition_failed">BiBi recognition failed. Check its speech settings.</string>
+    <string name="bibi_clipboard">BiBi clipboard sync</string>
+    <string name="bibi_clipboard_description">Let BiBi SyncClipboard read and write the system clipboard through the active keyboard.</string>
+    <string name="bibi_clipboard_connecting">Connecting to BiBi Keyboard…</string>
+    <string name="bibi_clipboard_connected">Connected to BiBi clipboard sync.</string>
+    <string name="bibi_clipboard_error">Connection failed. Check that BiBi Keyboard is installed and SyncClipboard is enabled.</string>
+    <string name="bibi_clipboard_waiting">Show the CyIME keyboard to connect to BiBi.</string>
     <string name="bibi_guide_option">Use BiBi Keyboard</string>
     <string name="bibi_guide_description">Hold the spacebar to dictate with BiBi Keyboard. Enable external keyboard integration (AIDL) in BiBi Keyboard first.</string>
     <string name="bibi_guide_applied">Holding the spacebar now starts BiBi dictation.</string>

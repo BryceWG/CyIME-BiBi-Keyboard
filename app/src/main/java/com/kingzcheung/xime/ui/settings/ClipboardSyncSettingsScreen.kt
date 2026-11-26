@@ -41,6 +41,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import com.kingzcheung.xime.R
+import com.kingzcheung.xime.bibi.BiBiClipboardSyncBridge
+import com.kingzcheung.xime.bibi.BiBiClipboardSyncPhase
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.plugin.ExtensionManager
@@ -132,6 +137,7 @@ fun ClipboardSyncSettingsContent(
                 .settingsVerticalScroll(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (BiBiLinkPreferences.available) BiBiClipboardSyncSetting()
             WindowsDevicesPanel()
             androidx.compose.material3.TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "收起手动连接与其他服务" else "备用：手动连接与其他服务") }
             if (advanced) {
@@ -379,4 +385,29 @@ internal fun ClipboardImportSetting() {
             }
         }
     })
+}
+
+@Composable
+private fun BiBiClipboardSyncSetting() {
+    val context = LocalContext.current
+    val prefs = remember(context) { SettingsPreferences.getPrefsPublic(context) }
+    var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean(BiBiLinkPreferences.CLIPBOARD_KEY, false)) }
+    val status by BiBiClipboardSyncBridge.status.collectAsState()
+    val statusText = if (!enabled) R.string.bibi_clipboard_description else when (status) {
+        BiBiClipboardSyncPhase.CONNECTING -> R.string.bibi_clipboard_connecting
+        BiBiClipboardSyncPhase.CONNECTED -> R.string.bibi_clipboard_connected
+        BiBiClipboardSyncPhase.ERROR -> R.string.bibi_clipboard_error
+        BiBiClipboardSyncPhase.WAITING -> R.string.bibi_clipboard_waiting
+    }
+    SettingsToggleItem(
+        icon = Icons.TwoTone.Sync,
+        title = stringResource(R.string.bibi_clipboard),
+        subtitle = stringResource(statusText),
+        checked = enabled,
+        onCheckedChange = {
+            prefs.edit().putBoolean(BiBiLinkPreferences.CLIPBOARD_KEY, it).apply()
+            enabled = it
+        },
+        searchKey = "说点啥剪贴板同步",
+    )
 }

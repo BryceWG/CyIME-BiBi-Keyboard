@@ -10,6 +10,12 @@
     <string name="bibi_vendor_unsupported">現在の BiBi 音声認識エンジンは外部の音声入力に対応していません。</string>
     <string name="bibi_timeout">BiBi Keyboard からの応答がタイムアウトしました。</string>
     <string name="bibi_recognition_failed">BiBi の音声認識に失敗しました。音声設定を確認してください。</string>
+    <string name="bibi_clipboard">BiBi クリップボード同期</string>
+    <string name="bibi_clipboard_description">使用中のキーボードを通じて BiBi の SyncClipboard がシステムのクリップボードを読み書きできます。</string>
+    <string name="bibi_clipboard_connecting">BiBi Keyboard に接続中…</string>
+    <string name="bibi_clipboard_connected">BiBi のクリップボード同期に接続しました。</string>
+    <string name="bibi_clipboard_error">接続に失敗しました。BiBi Keyboard のインストールと SyncClipboard の設定を確認してください。</string>
+    <string name="bibi_clipboard_waiting">CyIME キーボードを表示すると BiBi に接続します。</string>
     <string name="bibi_guide_option">BiBi Keyboard と連携</string>
     <string name="bibi_guide_description">スペースキー長押しで BiBi Keyboard の音声入力を使います。先に BiBi Keyboard の外部キーボード連携（AIDL）を有効にしてください。</string>
     <string name="bibi_guide_applied">スペースキー長押しで BiBi の音声入力が始まります。</string>

@@ -875,6 +875,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     )
 
     private val biBiEditorLink = com.kingzcheung.xime.bibi.BiBiEditorLink(serviceScope)
+    private val biBiClipboardSync by lazy { com.kingzcheung.xime.bibi.BiBiClipboardSyncBridge(this, serviceScope) }
 
     internal fun biBiVoiceTarget(): com.kingzcheung.xime.bibi.BiBiEditorLink.Target? {
         biBiEditorLink.settle("next_session")
@@ -1242,6 +1243,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onCreate() {
         super.onCreate()
+        biBiClipboardSync.create()
         ImeServiceLiveness.alive = true
         if (BuildConfig.DEV_TOOLS) EnterProbe.service = java.lang.ref.WeakReference(this)
         com.kingzcheung.xime.stats.TypingStats.init(this)
@@ -4894,6 +4896,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     override fun onWindowHidden() {
+        biBiClipboardSync.windowHidden()
         super.onWindowHidden()
         resizeInsetsFreeze.forget()
         gameShowExplicit = false
@@ -4948,6 +4951,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onWindowShown() {
         super.onWindowShown()
+        biBiClipboardSync.windowShown()
         // 键盘重新弹出：上次收起时没收到的 Shift 抬起不再算按住（否则候选一直中英对调，空格上屏英文）。
         com.kingzcheung.xime.gloss.CandidateGlossary.physicalShiftHeld.value = false
         // 键盘一出来 CPU 测速就停（设置页里测到一半也停），不和打字抢 CPU。
@@ -5498,6 +5502,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onDestroy() {
         biBiEditorLink.onEditorChanged()
+        biBiClipboardSync.destroy()
         ImeServiceLiveness.alive = false
         if (EnterProbe.service?.get() === this) EnterProbe.service = null
         if (com.kingzcheung.xime.ui.keyboard.ImeHighRefresh.apply === highRefreshVote) {

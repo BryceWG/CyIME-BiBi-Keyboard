@@ -10,6 +10,12 @@
     <string name="bibi_vendor_unsupported">說點啥目前的辨識引擎不支援接收音訊。</string>
     <string name="bibi_timeout">等待說點啥傳回辨識結果逾時。</string>
     <string name="bibi_recognition_failed">說點啥辨識失敗，請檢查說點啥中的辨識設定。</string>
+    <string name="bibi_clipboard">說點啥剪貼簿同步</string>
+    <string name="bibi_clipboard_description">讓說點啥的 SyncClipboard 透過目前的鍵盤讀取和寫入系統剪貼簿。</string>
+    <string name="bibi_clipboard_connecting">正在連線至說點啥…</string>
+    <string name="bibi_clipboard_connected">已連線至說點啥的剪貼簿同步。</string>
+    <string name="bibi_clipboard_error">連線失敗。請確認已安裝說點啥，並在其中開啟 SyncClipboard。</string>
+    <string name="bibi_clipboard_waiting">顯示 CyIME 鍵盤後連線至說點啥。</string>
     <string name="bibi_guide_option">使用說點啥聯動</string>
     <string name="bibi_guide_description">按住空白鍵說話，使用說點啥辨識。請先在說點啥中開啟外部輸入法聯動（AIDL）。</string>
     <string name="bibi_guide_applied">已設為長按空白鍵使用說點啥。</string>
