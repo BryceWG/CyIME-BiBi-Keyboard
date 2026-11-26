@@ -4,8 +4,8 @@ import com.kingzcheung.xime.runtime.adaptation.PerformanceTier
 import com.kingzcheung.xime.speech.SpeechModelCatalog
 import kotlin.math.roundToInt
 
-/** 语音输入打算怎么用：向导里的三个选项，说法面向不懂模型名的人。 */
-enum class VoiceUse { OFTEN, SOMETIMES, NEVER }
+/** 语音输入打算怎么用：向导里的选项，说法面向不懂模型名的人。 */
+enum class VoiceUse { OFTEN, SOMETIMES, NEVER, BIBI }
 
 /** 打中文的方式。[KEEP] 只在现在用的是别的方式（仓颉、注音、笔画等）时出现，表示不改。 */
 enum class TypingWay { FULL_PINYIN, DOUBLE_PINYIN, WUBI, KEEP }
@@ -115,6 +115,7 @@ data class SetupFacts(
     val candidateRightKey: com.kingzcheung.xime.settings.CandidateRightKey = com.kingzcheung.xime.settings.CandidateRightKey.EXPAND,
     /** 系统导航：true 全面屏手势，false 三键（两键）导航，读不到为 null。只用来在候选栏那题说一句哪套顺手。 */
     val gestureNav: Boolean? = null,
+    val biBiVoice: Boolean = false,
 )
 
 data class SetupAnswers(
@@ -241,6 +242,7 @@ object SetupGuidePlanner {
     fun suggest(facts: SetupFacts): SetupAnswers = SetupAnswers(
         voice = when {
             !facts.sttEnabled -> VoiceUse.NEVER
+            facts.biBiVoice -> VoiceUse.BIBI
             facts.streamingVoice && facts.tier != DeviceModelTier.LIGHT -> VoiceUse.OFTEN
             else -> VoiceUse.SOMETIMES
         },
@@ -417,13 +419,15 @@ object SetupGuidePlanner {
 
         // 语音：说完出字（SenseVoice，错字约为单独边说边出字的一半、带标点）是默认；
         // 边说边出字要再加 226 MB，并且说话时两个模型一起跑，入门机型和空间紧张时不推荐。
-        val voiceNeeded = answers.voice != VoiceUse.NEVER || answers.caption
+        val usesBiBi = answers.voice == VoiceUse.BIBI
+        val nativeDictation = answers.voice == VoiceUse.OFTEN || answers.voice == VoiceUse.SOMETIMES
+        val voiceNeeded = nativeDictation || answers.caption
         // 字幕只用说完出字时一整句一下子冒出来，看的人跟不上，所以用字幕也配边说边出字。
         var streaming = voiceNeeded && !light && !tight && !saver && (answers.voice == VoiceUse.OFTEN || answers.caption)
         // 整句精修（X-ASR，136 MB）：不再主动推荐下载。11-01 的「8.5% → 5.5%」是电脑外放给平板听、多半靠网络录音拉开的；
         // 用户本人在平板上实际说话 X-ASR 明显不如 SenseVoice（2026-11-22），整句定稿默认改回 SenseVoice，X-ASR 要在语音页自己选。
         // 已经下好的留着（可能选着它），空间极紧或有内存焦虑才删，以后在语音设置里还能下。
-        var xasr = answers.voice != VoiceUse.NEVER && !saver &&
+        var xasr = nativeDictation && !saver &&
             SpeechModelCatalog.XASR in facts.installed && !veryTight
         if (answers.voice == VoiceUse.OFTEN && !streaming) notes += when {
             light -> "这台${facts.device}${memoryText(facts.memoryBytes)}，边说边出字要同时跑两个语音模型，容易卡，先用「说完一句出字」。"
@@ -488,7 +492,8 @@ object SetupGuidePlanner {
             SetupItem(id, title(id), keepReason(id, facts, answers, streaming), facts.installed[id] ?: facts.sizes[id] ?: 0L,
                 source, modelName(id))
         }
-        val remove = managedIds.filter { it !in keepIds && available(it) }.map { id ->
+        // 保留本机语音模型，关闭联动后可以继续使用。
+        val remove = managedIds.filter { it !in keepIds && available(it) && !(usesBiBi && it in voiceIds) }.map { id ->
             val onPhone = id in facts.installed
             SetupItem(id, title(id), saverReason(id, answers, voiceNeeded, t9Model) ?: removeReason(id, facts, answers, streaming, t9Model),
                 if (onPhone) facts.installed.getValue(id) else facts.sizes[id] ?: 0L,
@@ -504,7 +509,7 @@ object SetupGuidePlanner {
             notes += "删的是解压出来的副本，以后要用可直接从安装包取回。"
         }
         val voiceMode = when {
-            answers.voice == VoiceUse.NEVER -> null
+            !nativeDictation -> null
             streaming -> SpeechModelCatalog.TWO_PASS
             else -> SpeechModelCatalog.SENSEVOICE
         }
@@ -520,7 +525,7 @@ object SetupGuidePlanner {
 
     private fun keepReason(id: String, facts: SetupFacts, answers: SetupAnswers, streaming: Boolean): String = when (id) {
         SpeechModelCatalog.SENSEVOICE -> when {
-            answers.voice == VoiceUse.NEVER -> "字幕要用它听别人说话。"
+            answers.voice == VoiceUse.NEVER || answers.voice == VoiceUse.BIBI -> "字幕要用它听别人说话。"
             streaming -> "你停下来后，用它把刚才那句再认一遍，改掉错字、加上标点。"
             else -> "说完一句再出字，错字少，自动加标点；中文、英语、日语、粤语都能听。"
         }

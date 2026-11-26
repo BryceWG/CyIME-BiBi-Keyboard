@@ -10,4 +10,7 @@
     <string name="bibi_vendor_unsupported">說點啥目前的辨識引擎不支援接收音訊。</string>
     <string name="bibi_timeout">等待說點啥傳回辨識結果逾時。</string>
     <string name="bibi_recognition_failed">說點啥辨識失敗，請檢查說點啥中的辨識設定。</string>
+    <string name="bibi_guide_option">使用說點啥聯動</string>
+    <string name="bibi_guide_description">按住空白鍵說話，使用說點啥辨識。請先在說點啥中開啟外部輸入法聯動（AIDL）。</string>
+    <string name="bibi_guide_applied">已設為長按空白鍵使用說點啥。</string>
 </resources>

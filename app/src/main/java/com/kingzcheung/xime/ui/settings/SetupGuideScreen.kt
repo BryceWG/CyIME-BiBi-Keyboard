@@ -62,6 +62,9 @@ import com.kingzcheung.xime.model.TextSizeChoice
 import com.kingzcheung.xime.model.SetupPlan
 import com.kingzcheung.xime.model.SetupSource
 import com.kingzcheung.xime.model.TypingWay
+import androidx.compose.ui.res.stringResource
+import com.kingzcheung.xime.R
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
 import com.kingzcheung.xime.model.VoiceUse
 import kotlinx.coroutines.Dispatchers
 import kotlin.math.roundToInt
@@ -510,9 +513,14 @@ private fun AnswerSection(facts: SetupFacts, answers: SetupAnswers, onAnswers: (
         Triple(false, "不用九键", if (SetupGuidePlanner.usesPinyin(facts, answers)) "只用 26 键、14 键或手写；拼音整句照样用整句组词模型，新下的用精简档"
             else "只用 26 键、14 键或手写，不留整句组词模型"),
     ), answers.t9, "setup-t9") { onAnswers(answers.copy(t9 = it)) }
-    GuideQuestion("语音输入打算怎么用？", listOf(
+    GuideQuestion("语音输入打算怎么用？", listOfNotNull(
         Triple(VoiceUse.OFTEN, "经常用，想边说边看到字", "说话时字就跟着出来，停下后再自动改错、加标点"),
         Triple(VoiceUse.SOMETIMES, "偶尔用，说完出字就行", "说完一句再出字，错字少、带标点，占的空间少一半"),
+        if (BiBiLinkPreferences.available) Triple(
+            VoiceUse.BIBI,
+            stringResource(R.string.bibi_guide_option),
+            stringResource(R.string.bibi_guide_description),
+        ) else null,
         Triple(VoiceUse.NEVER, "不用语音", "关掉语音输入，不留语音模型(字幕要用的除外)"),
     ), answers.voice, "setup-voice") { onAnswers(answers.copy(voice = it)) }
     val speaker = facts.sizes[BuiltinModelCatalog.SPEAKER_MODEL]?.takeIf { it > 0 }?.let { "(${SetupGuidePlanner.mbText(it)})" }.orEmpty()

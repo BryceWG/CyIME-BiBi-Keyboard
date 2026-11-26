@@ -5,10 +5,13 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.StatFs
+import com.kingzcheung.xime.R
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
 import com.kingzcheung.xime.runtime.adaptation.DeviceCapabilityProbe
 import com.kingzcheung.xime.ui.keyboard.InputGestureLock
 import com.kingzcheung.xime.ui.keyboard.InputGestureLocks
 import com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences
+import com.kingzcheung.xime.ui.keyboard.SpaceHoldAction
 import com.kingzcheung.xime.settings.DoublePinyinScheme
 import com.kingzcheung.xime.settings.DoublePinyinSchemes
 import com.kingzcheung.xime.settings.InputLanguage
@@ -113,6 +116,7 @@ object SetupGuide {
             japanese = InputLanguage.JAPANESE in LanguagePreferences.enabled(context) || Locale.getDefault().language == "ja",
             sttEnabled = SettingsPreferences.isSttEnabled(context),
             streamingVoice = chinese != null && SpeechModelSelection.hasCorrection(chinese),
+            biBiVoice = BiBiLinkPreferences.usesBiBiVoice(context),
             usesT9 = t9Layout || t9Download,
             usesCaption = com.kingzcheung.xime.BuildConfig.ELDER ||
                 runCatching { com.kingzcheung.xime.ui.caption.CaptionLauncherIcon.isEnabled(context) }.getOrDefault(false),
@@ -197,6 +201,14 @@ object SetupGuide {
         val facts = readFacts(app)
         val manager = AsrModelManager(app)
         SettingsPreferences.setSttEnabled(app, plan.sttEnabled)
+        val usesBiBi = plan.answers.voice == VoiceUse.BIBI
+        BiBiLinkPreferences.setUsesBiBiVoice(app, usesBiBi)
+        if (usesBiBi) {
+            val keys = KeyboardInputPreferences.read(app)
+            if (keys.effectiveSpaceHold != SpaceHoldAction.VOICE_TOGGLE) {
+                keys.withSpaceHold(SpaceHoldAction.VOICE_TOGGLE).save(app)
+            }
+        }
         plan.voiceMode?.let { mode ->
             listOf(InputLanguage.CHINESE, InputLanguage.ENGLISH).forEach { runCatching { manager.setModel(mode, it) } }
         }
@@ -248,7 +260,8 @@ object SetupGuide {
             SettingsPreferences.setCandidateRightKey(app, it)
             "候选栏右边的键改成「${com.kingzcheung.xime.ui.settings.candidateRightKeyName(it)}」。"
         }
-        val inputDone = (plan.input.lines + listOfNotNull(rightKeyLine, plan.input.hideLine?.takeIf { hideDoublePinyin },
+        val biBiLine = if (usesBiBi) app.getString(R.string.bibi_guide_applied) else null
+        val inputDone = (plan.input.lines + listOfNotNull(biBiLine, rightKeyLine, plan.input.hideLine?.takeIf { hideDoublePinyin },
             plan.turnOff.takeIf { it.isNotEmpty() }?.let { off -> "为省内存关掉了：${off.joinToString("、") { it.title }}。" }))
             .filterNot { it.startsWith("打字方式还是") }
             .filterNot { line -> "五笔" in line && inputFailed.any { "五笔" in it } }

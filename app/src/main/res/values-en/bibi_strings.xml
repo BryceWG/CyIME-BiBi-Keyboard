@@ -10,4 +10,7 @@
     <string name="bibi_vendor_unsupported">The current BiBi recognizer does not accept audio from external keyboards.</string>
     <string name="bibi_timeout">BiBi Keyboard did not return a result in time.</string>
     <string name="bibi_recognition_failed">BiBi recognition failed. Check its speech settings.</string>
+    <string name="bibi_guide_option">Use BiBi Keyboard</string>
+    <string name="bibi_guide_description">Hold the spacebar to dictate with BiBi Keyboard. Enable external keyboard integration (AIDL) in BiBi Keyboard first.</string>
+    <string name="bibi_guide_applied">Holding the spacebar now starts BiBi dictation.</string>
 </resources>

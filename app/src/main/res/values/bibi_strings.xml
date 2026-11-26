@@ -10,4 +10,7 @@
     <string name="bibi_vendor_unsupported">说点啥当前的识别引擎不支持接收音频。</string>
     <string name="bibi_timeout">等待说点啥返回识别结果超时。</string>
     <string name="bibi_recognition_failed">说点啥识别失败，请检查说点啥中的识别设置。</string>
+    <string name="bibi_guide_option">使用说点啥联动</string>
+    <string name="bibi_guide_description">按住空格说话，使用说点啥识别。请先在说点啥中开启外部输入法联动（AIDL）。</string>
+    <string name="bibi_guide_applied">已设为长按空格使用说点啥。</string>
 </resources>
