@@ -11,7 +11,7 @@ import java.security.MessageDigest
 // <dir>/libcytranslate-<hash8>-<abi>.so, with <dir> from -Pcyime.translateLibDir, CYIME_TRANSLATE_LIB_DIR or
 // .codex-artifacts/offline-translate/libs. Otherwise it is downloaded from Release `models` / ModelScope.
 // Empty map = no library yet: the APK builds without it (offline translation unsupported everywhere).
-val offlineTranslateLibraryHashes = mapOf<String, String>(
+val publishedOfflineTranslateLibraryHashes = mapOf<String, String>(
     "arm64-v8a" to "fbc9172835c1d860f146685d1e77b79e11cc2e4f2aa6c027a9e8023c88a23f55",
     "x86_64" to "78f1b569ce0d59628a4482059dc4b8cb1714ae86bbb50ecf9833110ec3286ae4",
 )
@@ -28,6 +28,13 @@ fun offlineTranslateSha256(file: File): String {
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
+// CI builds the same pinned sources when producing the fork's release APKs.
+val sourceBuiltTranslateDir = providers.gradleProperty("cyime.sourceBuiltTranslateDir").orNull?.let(::File)
+val offlineTranslateLibraryHashes = sourceBuiltTranslateDir?.let { directory ->
+    publishedOfflineTranslateLibraryHashes.mapValues { (abi, _) ->
+        offlineTranslateSha256(File(directory, "$abi/libcytranslate.so"))
+    }
+} ?: publishedOfflineTranslateLibraryHashes
 fun offlineTranslateDownload(url: String, target: File, what: String) {
     check(!gradle.startParameter.isOffline) { "Missing $what; run the build once online." }
     logger.lifecycle("Downloading $what: $url")
@@ -47,7 +54,7 @@ val prepareOfflineTranslateLibraries by tasks.registering {
     inputs.property("checksums", offlineTranslateLibraryHashes)
     val targetRoot = offlineTranslateLibraryRoot.get().asFile
     val libraries = offlineTranslateLibraryHashes.mapValues { (abi, _) -> File(targetRoot, "$abi/libcytranslate.so") }
-    val localDirs = listOfNotNull(providers.gradleProperty("cyime.translateLibDir").orNull,
+    val localDirs = listOfNotNull(sourceBuiltTranslateDir) + listOfNotNull(providers.gradleProperty("cyime.translateLibDir").orNull,
         providers.environmentVariable("CYIME_TRANSLATE_LIB_DIR").orNull).map { File(it) } +
         rootProject.file(".codex-artifacts/offline-translate/libs")
     outputs.dir(targetRoot)
