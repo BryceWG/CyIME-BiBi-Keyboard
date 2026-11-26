@@ -104,7 +104,10 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         service.digitSeparatorGuess.beforeEnter(ic, newline = plan == EnterKeyAction.Newline,
             now = android.os.SystemClock.uptimeMillis())
         when (plan) {
-            is EnterKeyAction.EditorAction -> ic.performEditorAction(plan.action)
+            is EnterKeyAction.EditorAction -> {
+                service.onBiBiEditorAction()
+                ic.performEditorAction(plan.action)
+            }
             EnterKeyAction.Newline -> ic.commitText("\n", 1)
             EnterKeyAction.EnterKey -> service.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
             EnterKeyAction.CtrlEnterKey -> com.kingzcheung.xime.keyboard.CtrlShortcuts.enterKeyEvents(
@@ -122,6 +125,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
      */
     private fun sendWithFallback(ic: android.view.inputmethod.InputConnection, pkg: String?) {
         val before = CtrlEnterSend.snapshot(ic)
+        service.onBiBiEditorAction()
         ic.performEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND)
         if (before == null || before.isEmpty) return
         service.mainHandler.postDelayed({

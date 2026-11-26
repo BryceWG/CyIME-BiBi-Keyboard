@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bibi_space_voice">スペースキーの音声入力に BiBi を使用</string>
+    <string name="bibi_space_voice_description">スペースキーの長押しを音声入力に設定し、BiBi Keyboard で外部キーボード連携（AIDL）を有効にしてください。</string>
+    <string name="bibi_name">BiBi Keyboard</string>
+    <string name="bibi_not_installed">先に BiBi Keyboard をインストールしてください。</string>
+    <string name="bibi_connection_failed">BiBi の音声サービスに接続できませんでした。</string>
+    <string name="bibi_busy">BiBi Keyboard は音声を認識中です。</string>
+    <string name="bibi_voice_disabled">BiBi Keyboard で外部キーボード連携（AIDL）を有効にしてください。</string>
+    <string name="bibi_vendor_unsupported">現在の BiBi 音声認識エンジンは外部の音声入力に対応していません。</string>
+    <string name="bibi_timeout">BiBi Keyboard からの応答がタイムアウトしました。</string>
+    <string name="bibi_recognition_failed">BiBi の音声認識に失敗しました。音声設定を確認してください。</string>
+</resources>

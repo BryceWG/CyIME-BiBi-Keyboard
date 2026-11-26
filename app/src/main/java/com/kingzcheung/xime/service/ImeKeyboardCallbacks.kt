@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
 import com.kingzcheung.xime.keyboard.OverlayRoute
 import com.kingzcheung.xime.rime.T9InputController
 import com.kingzcheung.xime.rime.RimeProcessResult
@@ -13,6 +14,7 @@ import com.kingzcheung.xime.ui.keyboard.KeyboardCallbacks
 import com.kingzcheung.xime.ui.keyboard.DeleteDragSession
 import com.kingzcheung.xime.ui.keyboard.isT9Schema
 import com.kingzcheung.xime.util.FileLogger
+import com.kingzcheung.xime.util.PermissionHelper
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -370,28 +372,8 @@ internal fun rememberImeKeyboardCallbacks(
                     service.voiceRecognitionHandler.startRecognition()
                 }
             },
-            onVoiceStickyToggle = {
-                val state = service.uiState.value
-                if (state.isVoiceMode && state.voiceSticky) {
-                    // 再次点击麦克风：停止录音并提交转录。
-                    service.endVoiceSession()
-                } else if (!state.isVoiceMode && !state.isSttEnabled) {
-                    // 「语音转文本」总开关关着：工具栏麦克风和长按空格说话都不开麦（原来只有物理键盘 Alt+H 认这个开关）。
-                    android.widget.Toast.makeText(service, "请先在设置中启用语音输入", android.widget.Toast.LENGTH_SHORT).show()
-                } else if (!state.isVoiceMode && !service.editorInputPolicy.field.blocksVoice) {
-                    // 工具栏独立语音组件，不占用空格或改变键盘页面。
-                    service.feedbackManager.playKeySound("voice_start")
-                    service.uiState.value = service.uiState.value.copy(
-                        isVoiceMode = true,
-                        voiceSticky = true,
-                        voiceButtonState = VoiceButtonState(bottomActive = true),
-                        voiceRecognizedText = ""
-                    )
-                    service.voiceRecordingStarted = true
-                    service.voiceRecognitionHandler.startDelayedPreStart(0)
-                    service.voiceRecognitionHandler.startRecognition()
-                }
-            },
+            onVoiceStickyToggle = { service.toggleStickyVoice(fromSpace = false) },
+            onSpaceVoiceToggle = { service.toggleStickyVoice(fromSpace = true) },
             onVoiceHoldEnd = {
                 // 按住空格说话松手：结束并上屏。只收尾工具栏同一条语音路径，没开起来（输入框不许语音等）时不开麦。
                 val state = service.uiState.value
@@ -665,3 +647,35 @@ private fun spaceCursorSelecting(service: XimeInputMethodService): Boolean =
 /** 数字面板上的 . / 是数字和运算符，不当方案编码键（#87）。 */
 private fun numberPanelShown(service: XimeInputMethodService): Boolean =
     service.keyboardViewModel.keyboardState.value is com.kingzcheung.xime.ui.keyboard.KeyboardLayoutState.Number
+
+private fun XimeInputMethodService.toggleStickyVoice(fromSpace: Boolean) {
+    val state = uiState.value
+    if (state.isVoiceMode && state.voiceSticky) {
+        // 再次点击麦克风：停止录音并提交转录。
+        endVoiceSession()
+        return
+    }
+    if (state.isVoiceMode) return
+    if (!state.isSttEnabled) {
+        // 「语音转文本」总开关关着：工具栏麦克风和长按空格说话都不开麦（原来只有物理键盘 Alt+H 认这个开关）。
+        android.widget.Toast.makeText(this, "请先在设置中启用语音输入", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    if (editorInputPolicy.field.blocksVoice) return
+    if (fromSpace && BiBiLinkPreferences.usesBiBiVoice(this) &&
+        !PermissionHelper.hasRecordAudioPermission(this)) {
+        PermissionHelper.requestRecordAudioPermission(this, resumeVoice = false)
+        return
+    }
+    // 工具栏独立语音组件，不占用空格或改变键盘页面。
+    feedbackManager.playKeySound("voice_start")
+    uiState.value = state.copy(
+        isVoiceMode = true,
+        voiceSticky = true,
+        voiceButtonState = VoiceButtonState(bottomActive = true),
+        voiceRecognizedText = "",
+    )
+    voiceRecordingStarted = true
+    voiceRecognitionHandler.startDelayedPreStart(0)
+    voiceRecognitionHandler.startRecognition(fromSpace, ::biBiVoiceTarget)
+}

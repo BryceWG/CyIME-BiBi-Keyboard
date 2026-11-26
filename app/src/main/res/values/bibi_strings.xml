@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bibi_space_voice">空格语音使用说点啥</string>
+    <string name="bibi_space_voice_description">将「长按空格」设为「说话」，并在说点啥中开启「外部输入法联动（AIDL）」。</string>
+    <string name="bibi_name">说点啥</string>
+    <string name="bibi_not_installed">请先安装说点啥。</string>
+    <string name="bibi_connection_failed">无法连接说点啥的语音服务。</string>
+    <string name="bibi_busy">说点啥正在进行语音识别。</string>
+    <string name="bibi_voice_disabled">请在说点啥中开启「外部输入法联动（AIDL）」。</string>
+    <string name="bibi_vendor_unsupported">说点啥当前的识别引擎不支持接收音频。</string>
+    <string name="bibi_timeout">等待说点啥返回识别结果超时。</string>
+    <string name="bibi_recognition_failed">说点啥识别失败，请检查说点啥中的识别设置。</string>
+</resources>

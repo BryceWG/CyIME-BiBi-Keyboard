@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bibi_space_voice">空白鍵語音使用說點啥</string>
+    <string name="bibi_space_voice_description">將「長按空白鍵」設為「說話」，並在說點啥中開啟「外部輸入法聯動（AIDL）」。</string>
+    <string name="bibi_name">說點啥</string>
+    <string name="bibi_not_installed">請先安裝說點啥。</string>
+    <string name="bibi_connection_failed">無法連線至說點啥的語音服務。</string>
+    <string name="bibi_busy">說點啥正在進行語音辨識。</string>
+    <string name="bibi_voice_disabled">請在說點啥中開啟「外部輸入法聯動（AIDL）」。</string>
+    <string name="bibi_vendor_unsupported">說點啥目前的辨識引擎不支援接收音訊。</string>
+    <string name="bibi_timeout">等待說點啥傳回辨識結果逾時。</string>
+    <string name="bibi_recognition_failed">說點啥辨識失敗，請檢查說點啥中的辨識設定。</string>
+</resources>

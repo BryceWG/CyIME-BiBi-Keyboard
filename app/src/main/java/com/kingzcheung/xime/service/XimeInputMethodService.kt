@@ -874,6 +874,18 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         host = { currentInputConnection },
     )
 
+    private val biBiEditorLink = com.kingzcheung.xime.bibi.BiBiEditorLink(serviceScope)
+
+    internal fun biBiVoiceTarget(): com.kingzcheung.xime.bibi.BiBiEditorLink.Target? {
+        biBiEditorLink.settle("next_session")
+        if (voiceTarget.internal || isSecretEditor() || SettingsPreferences.isIncognito(this)) return null
+        val info = currentInputEditorInfo ?: return null
+        val connection = super.getCurrentInputConnection() ?: return null
+        return biBiEditorLink.target(connection, info)
+    }
+
+    internal fun onBiBiEditorAction() = biBiEditorLink.onEditorAction()
+
     internal val voiceRecognitionHandler = VoiceRecognitionHandler(
         context = this,
         onStateChanged = { newState -> uiState.value = newState },
@@ -962,6 +974,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             voiceButtonState = VoiceButtonState(),
             voiceRecognitionState = RecognitionState.IDLE,
             voiceRecognizedText = "",
+            voiceUsesBiBi = false,
             voiceAmplitude = 0f
         )
         voiceStopRequested = false
@@ -2932,6 +2945,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     schemePreparing = state.schemePreparing,
                                     voiceRecognitionState = state.voiceRecognitionState,
                                     voiceRecognizedText = state.voiceRecognizedText,
+                                    voiceUsesBiBi = state.voiceUsesBiBi,
                                     isSttEnabled = state.isSttEnabled,
                                     toolbarButtons = state.toolbarButtons,
                                     menuButtons = state.menuButtons,
@@ -4031,6 +4045,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         endGlidePreview()
+        if (voiceRecognitionHandler.cancelBiBiSession()) restoreAfterVoiceFinish()
+        biBiEditorLink.onEditorChanged()
         super.onStartInput(attribute, restarting)
         digitSeparatorGuess.reset()
         editorStartedAt = android.os.SystemClock.uptimeMillis()
@@ -4382,6 +4398,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
         candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (newSelStart == newSelEnd) biBiEditorLink.onSelectionChanged()
         // 先对上回执，下面再问光标前文字时才知道记住的那份还算不算数。
         (currentInputConnection as? TrackedInputConnection)?.memory
             ?.selectionReported(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
@@ -4783,6 +4800,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         EnterKeyAction.label(editorInfo.imeOptions, appSend = SettingsPreferences.isEnterSendsEnabled(this))
 
     override fun onFinishInput() {
+        biBiEditorLink.onEditorChanged()
         gameShowExplicit = false
         suspendCompositionForScreenOff()
         endGlidePreview()
@@ -5064,6 +5082,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 voiceButtonState = VoiceButtonState(),
                 voiceRecognitionState = RecognitionState.IDLE,
                 voiceRecognizedText = "",
+                voiceUsesBiBi = false,
                 voiceAmplitude = 0f
             )
             keyboardViewModel.exitVoice()
@@ -5478,6 +5497,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     override fun onDestroy() {
+        biBiEditorLink.onEditorChanged()
         ImeServiceLiveness.alive = false
         if (EnterProbe.service?.get() === this) EnterProbe.service = null
         if (com.kingzcheung.xime.ui.keyboard.ImeHighRefresh.apply === highRefreshVote) {

@@ -7,6 +7,9 @@ import android.util.Log
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.widget.Toast
+import com.kingzcheung.xime.bibi.BiBiEditorLink
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
+import com.kingzcheung.xime.bibi.BiBiSpeechBackend
 import com.kingzcheung.xime.plugin.ExtensionManager
 import com.kingzcheung.xime.speech.AsrBackendFactory
 import com.kingzcheung.xime.speech.RecognitionState
@@ -123,7 +126,9 @@ class VoiceRecognitionHandler(
         }
     }
 
-    fun startRecognition() {
+    fun startRecognition() = startRecognition(fromSpace = false, editorTarget = { null })
+
+    internal fun startRecognition(fromSpace: Boolean, editorTarget: () -> BiBiEditorLink.Target?) {
         if (!::speechRecognitionManager.isInitialized) {
             Log.e(TAG, "speechRecognitionManager not initialized")
             onStateChanged(getState().copy(
@@ -139,6 +144,7 @@ class VoiceRecognitionHandler(
         if (inputLanguage != null && inputLanguage != language) endInputSession()
         // 上一次会话若还在收尾等待中（快速再次开始），直接废弃收尾状态。那份最终结果会随新会话作废，先把已显示的字上屏，
         // 免得它留在组字区里被这一次的临时结果盖掉（2026-11-16 用户：重按会盖掉前一次）。
+        if (biBiBackend != null) abandonSession()
         if (finishing && !sessionAbandoned) commitPendingOnRelease()
         finishing = false
         mainHandler.removeCallbacks(finishTimeoutRunnable)
@@ -151,6 +157,11 @@ class VoiceRecognitionHandler(
         requestedRecordingLanguage = language
         toolbarSession = getState().voiceSticky
         remoteSink = remoteTyping()
+        val biBi = if (fromSpace && BiBiLinkPreferences.usesBiBiVoice(context)) {
+            BiBiSpeechBackend(context, if (remoteSink == null) editorTarget() else null)
+        } else null
+        biBiBackend = biBi
+        biBiConnection = if (biBi != null) getInputConnection() else null
         remoteSent = ""
         toolbarText.reset()
         toolbarSentencePrefix = null
@@ -159,22 +170,26 @@ class VoiceRecognitionHandler(
         recentDictation = ""
         dictationCaret = null
 
-        textBeforeVoiceInput = getInputConnection()?.getTextBeforeCursor(1000, 0)?.toString() ?: ""
-        textLengthBeforeVoiceInput = textBeforeVoiceInput.length
-        voiceStartCursor = cursorOf(getInputConnection())
+        if (biBi == null) {
+            textBeforeVoiceInput = getInputConnection()?.getTextBeforeCursor(1000, 0)?.toString() ?: ""
+            textLengthBeforeVoiceInput = textBeforeVoiceInput.length
+            voiceStartCursor = cursorOf(getInputConnection())
+        }
 
-        val providerName = resolveProviderName()
-        onStateChanged(getState().copy(voicePluginName = providerName))
+        val providerName = biBi?.name ?: resolveProviderName()
+        onStateChanged(getState().copy(voicePluginName = providerName, voiceUsesBiBi = biBi != null))
 
         // 转换表第一次用要从文件加载：开始说话时在后台先载好，第一个临时结果不在主线程等。
-        if (!traditionalWarmed && language == InputLanguage.CHINESE) traditionalConverter()?.let { convert ->
+        if (biBi == null && !traditionalWarmed && language == InputLanguage.CHINESE) traditionalConverter()?.let { convert ->
             traditionalWarmed = true
             Thread({ convert("语音") }, "voice-traditional-warm").start()
         }
 
-        speechRecognitionManager.startRecognition(language)
+        speechRecognitionManager.startRecognition(language, biBi)
     }
 
+    private var biBiBackend: BiBiSpeechBackend? = null
+    private var biBiConnection: InputConnection? = null
     private var traditionalWarmed = false
     /** 繁体输出时把语音纠错词表也转成正体：表里原来用简体写的条目照样配得上转换后的文字。 */
     private var traditionalRules: Pair<String, String> = "" to ""
@@ -187,6 +202,12 @@ class VoiceRecognitionHandler(
         }
         // handleFinalResult is now called from within handleSpeechResult
         // when the final stopRecognition result arrives
+    }
+
+    internal fun cancelBiBiSession(): Boolean {
+        if (biBiBackend == null) return false
+        endInputSession()
+        return true
     }
 
     /** Independent of UI flags: pre-start/model loading can own resources before voice UI appears. */
@@ -239,6 +260,7 @@ class VoiceRecognitionHandler(
 
     /** English/native keyboard switches are editing actions within the same voice session. */
     fun onInputLanguageChanged() {
+        if (biBiBackend != null) return
         if (inputLanguages == null || sessionAbandoned) cancelPreStart()
         else if (acceptsInputSession() && !finishing) {
             val next = getState().voiceKeyboardLanguages
@@ -289,9 +311,22 @@ class VoiceRecognitionHandler(
     private val finishTimeoutRunnable = Runnable { onFinishTimeout() }
 
     /** 输入法隐藏/切换输入框时调用：丢弃当前会话的未识别文本，忽略迟到的最终结果 */
-    fun abandonPendingOnManualInput() { if (finishing) abandonSession() }
+    fun abandonPendingOnManualInput() {
+        if (!finishing) return
+        val wasBiBi = biBiBackend != null
+        abandonSession()
+        if (wasBiBi) mainHandler.post {
+            if (sessionAbandoned) onRecordingStopped()
+        }
+    }
 
     fun abandonSession() {
+        biBiBackend?.let {
+            it.abandonFinishing()
+            speechRecognitionManager.cancelRecognition()
+        }
+        biBiBackend = null
+        biBiConnection = null
         // 隔空输入的预览不能留在手机输入框里变成正文。
         clearRemotePreview()
         sessionAbandoned = true
@@ -313,6 +348,10 @@ class VoiceRecognitionHandler(
      * 之后迟到的结果一律丢弃。手指一直按在空格上，这期间用户改不了输入框，新写的字都紧挨在光标前。
      */
     fun discardSession() {
+        if (biBiBackend != null) {
+            endInputSession()
+            return
+        }
         val ic = getInputConnection()
         // 隔空输入的预览由 abandonSession 清；终端里字已经发出去，不能再发退格去删。
         if (ic != null && remoteSink == null && !TerminalEditor.active) {
@@ -347,7 +386,7 @@ class VoiceRecognitionHandler(
     // 语音按钮长按抬起时调用：立即提交当前已识别的文本（不依赖可能被断连竞态吞掉的异步最终结果）
     fun commitPendingOnRelease() {
         if (!acceptsInputSession()) return
-        if (sessionAbandoned || suppressDuplicateFinal) return
+        if (sessionAbandoned || suppressDuplicateFinal || biBiBackend != null) return
         remoteSink?.let { sink ->
             // 隔空输入：松手时把预览中的这一句发出去，手机输入框清掉预览。
             val partial = lastPartialText
@@ -392,6 +431,12 @@ class VoiceRecognitionHandler(
             speechRecognitionManager.stopRecognition()
             return
         }
+        if (biBiBackend != null) {
+            finishing = true
+            onStateChanged(getState().copy(voiceRecognitionState = RecognitionState.PROCESSING))
+            speechRecognitionManager.stopRecognition()
+            return
+        }
         if (!toolbarSession && lastPartialText.isEmpty()) {
             // 无已识别文本（没说话/极短语音）：无内容可等，直接结束；
             // 迟到的最终结果仍走正常提交路径（说了话就该上屏）
@@ -427,6 +472,23 @@ class VoiceRecognitionHandler(
 
     private fun handleSpeechResult(text: String, parts: List<SpeechSegment>? = null) {
         if (!acceptsInputSession()) return
+        biBiBackend?.let { backend ->
+            val connection = biBiConnection
+            if (text.isNotEmpty()) {
+                val sink = remoteSink
+                if (sink != null) sendRemote(sink, text)
+                else if (connection != null && connection === getInputConnection() && connection.commitText(text, 1)) {
+                    com.kingzcheung.xime.stats.TypingStats.onCommit(text, isPaste = false,
+                        source = com.kingzcheung.xime.stats.TypingStatsData.Source.VOICE)
+                    backend.onCommitted(text)
+                }
+            }
+            biBiBackend = null
+            biBiConnection = null
+            finishing = false
+            onVoiceComplete()
+            return
+        }
         Log.d(TAG, "Speech result (final): $text")
 
         if (toolbarSession && (sessionAbandoned || suppressDuplicateFinal)) return
@@ -632,6 +694,10 @@ class VoiceRecognitionHandler(
     private fun handlePartialResult(text: String, parts: List<SpeechSegment>? = null) {
         if (!acceptsInputSession()) return
         if (sessionAbandoned || suppressDuplicateFinal) return
+        if (biBiBackend != null) {
+            onStateChanged(getState().copy(voiceRecognizedText = text))
+            return
+        }
         val cleanText = normalizeResult(text, parts)
         if (cleanText == lastPartialText) return
         lastPartialText = cleanText
@@ -675,6 +741,8 @@ class VoiceRecognitionHandler(
         Log.e(TAG, "Speech error: $error")
         FileLogger.e(TAG, "Speech error: $error")
         val wasFinishing = finishing
+        biBiBackend = null
+        biBiConnection = null
         if (toolbarSession || remoteSink != null) commitPendingOnRelease()
         finishing = false
         mainHandler.removeCallbacks(finishTimeoutRunnable)

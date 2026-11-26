@@ -47,8 +47,8 @@ object PermissionHelper {
         return (granted || fromSettings) && hasRecordAudioPermission(context)
     }
 
-    fun requestRecordAudioPermission(context: Context) {
-        voiceRequested = true
+    fun requestRecordAudioPermission(context: Context, resumeVoice: Boolean = true) {
+        voiceRequested = resumeVoice
         voiceGrantedAt = 0L
         voiceSettingsAt = 0L
         // Its own task every time: with a plain NEW_TASK an existing CyIME task whose root intent is the same

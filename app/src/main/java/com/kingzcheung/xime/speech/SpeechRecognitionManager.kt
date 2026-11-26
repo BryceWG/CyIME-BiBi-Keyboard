@@ -114,16 +114,20 @@ class SpeechRecognitionManager(
     private val preStartTimeoutRunnable = Runnable { releasePreStart() }
 
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
-    fun startRecognition(language: InputLanguage = InputLanguage.CHINESE) {
+    fun startRecognition(language: InputLanguage = InputLanguage.CHINESE) =
+        startRecognition(language, null)
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    internal fun startRecognition(language: InputLanguage, sessionBackend: AsrBackend?) {
         if (released) return
         // Never wait for model initialization on the UI thread: hiding the IME must be able to cancel.
         if (recordingThread?.stopRequested == false) {
             FileLogger.w(TAG, "Recognition already running, ignoring start request")
             return
         }
-        if (language == InputLanguage.UNSPECIFIED ||
+        if (sessionBackend == null && (language == InputLanguage.UNSPECIFIED ||
             language != InputLanguage.CHINESE && !SettingsPreferences.isSttUseLocal(context) &&
-            !OnlineSpeechPlugin.supports(context, language) && backendFactory == null) {
+            !OnlineSpeechPlugin.supports(context, language) && backendFactory == null)) {
             releasePreStart()
             errorCallback?.invoke(if (language == InputLanguage.UNSPECIFIED) "当前方案未标注语言，请在「已安装的方案」里给它选语言"
                 else "当前在线语音插件尚未声明${language.displayName}支持，请使用本地多语言模型", true)
@@ -138,6 +142,12 @@ class SpeechRecognitionManager(
         synchronized(this) { preStartedRecord?.let { audioFocus.acquire(it) } }
         FileLogger.i(TAG, "Starting speech recognition")
         setState(RecognitionState.PROCESSING)
+
+        if (sessionBackend != null) {
+            loadPending = false
+            startRecording(sessionBackend)
+            return
+        }
 
         if (backend == null || backendConfiguration != selectedBackendConfiguration()) {
             // 按需加载：后台线程加载 ASR 模型，完成后在主线程启动录音，避免阻塞键盘 UI
@@ -160,6 +170,7 @@ class SpeechRecognitionManager(
                     val ok = preload(warmUp = false)
                     if (!ok || synchronized(preloadLock) { backend } == null) {
                         mainHandler.post {
+                            if (!loadPending) return@post
                             loadPending = false
                             stopAfterLoad = false
                             releasePreStart()
@@ -170,6 +181,7 @@ class SpeechRecognitionManager(
                     }
                     if (loadingCancelled || released) {
                         mainHandler.post {
+                            if (!loadPending) return@post
                             loadPending = false
                             stopAfterLoad = false
                             releasePreStart()
@@ -178,8 +190,9 @@ class SpeechRecognitionManager(
                         return@Thread
                     }
                     mainHandler.post {
+                        if (!loadPending) return@post
                         loadPending = false
-                        if (recordingThread == null && !loadingCancelled && !released) {
+                        if (recordingThread?.stopRequested != false && !loadingCancelled && !released) {
                             startRecording()
                         }
                     }
@@ -196,9 +209,9 @@ class SpeechRecognitionManager(
         startRecording()
     }
 
-    private fun startRecording() {
+    private fun startRecording(sessionBackend: AsrBackend? = null) {
         if (released || loadingCancelled) return
-        val currentBackend = synchronized(preloadLock) { backend } ?: return
+        val currentBackend = sessionBackend ?: synchronized(preloadLock) { backend } ?: return
         synchronized(preloadLock) { sessionId++ }
 
         // 新会话复用后端：取消上一次会话遗留的延迟释放
@@ -231,7 +244,7 @@ class SpeechRecognitionManager(
         // 上一次的最终结果随上面的 sessionId++ 作废（它已显示的字由 VoiceRecognitionHandler 先上屏），
         // 不必再等它的整段重识别：新会话的第一个字、麦克风缓冲都不再被它拖住。
         recordingThread?.abandonFinishing()
-        recordingThread = RecordingThread(currentBackend, preStarted, sessionId, recognitionLanguage, recordingThread, drainBytes)
+        recordingThread = RecordingThread(currentBackend, preStarted, sessionId, recognitionLanguage, recordingThread, drainBytes, sessionBackend != null)
         recordingThread!!.start()
     }
 
@@ -545,6 +558,7 @@ class SpeechRecognitionManager(
         private val previousRecording: RecordingThread?,
         /** ≥ 0：模型加载中已停止，只读麦克风里存着的这么多字节就结束；-1：正常录音直到停止。 */
         private val drainBytes: Long = -1L,
+        private val usesSessionBackend: Boolean = false,
     ) : Thread("AsrRecording") {
 
         private val spectrumAnalyzer = SpectrumAnalyzer()
@@ -620,7 +634,11 @@ class SpeechRecognitionManager(
             @Volatile var reportedError: String? = null
             fun receive(text: String, partial: Boolean) {
                 if (!active) return
-                val segment = SpeechSegment(text.trim(), language, !partial && currentBackend.resultKeepsPunctuation)
+                val segment = SpeechSegment(
+                    if (usesSessionBackend) text else text.trim(),
+                    language,
+                    !partial && currentBackend.resultKeepsPunctuation,
+                )
                 val result = if (segment.text.isEmpty()) prefix else prefix + segment
                 parts = result
                 if (switching) return
@@ -837,6 +855,9 @@ class SpeechRecognitionManager(
                 } else {
                     previousRecording?.awaitBackendFinished()
                     backendFinished.countDown()
+                    if (usesSessionBackend && !cancelRequested) {
+                        postForSession(session) { resultCallback?.invoke("") }
+                    }
                     completeRecording()
                 }
                 Log.d(TAG, "Recognition thread ended; microphone released")

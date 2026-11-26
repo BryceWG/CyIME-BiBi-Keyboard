@@ -49,6 +49,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import com.kingzcheung.xime.R
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -149,15 +152,29 @@ fun SpeechToTextSettingsContent(
 
             // 语音总开关放在页内最上面（以前挂在首页那一行上，进来反而找不到）。
             var sttEnabled by remember { mutableStateOf(SettingsPreferences.isSttEnabled(context)) }
+            var biBiVoice by remember { mutableStateOf(BiBiLinkPreferences.usesBiBiVoice(context)) }
             SettingsSection(title = "语音输入") {
                 SettingsToggleItem(icon = Icons.TwoTone.GraphicEq, title = "语音转文本",
                     subtitle = if (sttEnabled) "点工具栏麦克风说话，转成文字"
                         else "关着时不显示麦克风，也不下载语音模型",
                     subtitleJumps = listOf("按键与手势 › 长按空格"),
                     checked = sttEnabled, onCheckedChange = { sttEnabled = it; SettingsPreferences.setSttEnabled(context, it) })
+                if (sttEnabled && BiBiLinkPreferences.available) {
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.RecordVoiceOver,
+                        title = stringResource(R.string.bibi_space_voice),
+                        subtitle = stringResource(R.string.bibi_space_voice_description),
+                        checked = biBiVoice,
+                        onCheckedChange = {
+                            BiBiLinkPreferences.setUsesBiBiVoice(context, it)
+                            biBiVoice = it
+                        },
+                        searchKey = "空格语音使用说点啥",
+                    )
+                }
                 // 连续语音：别人提的需求，默认关（VoicePillResume）。只在语音打开时生效，关着语音就不显示。
                 // 原名「开车连续语音」：开车只是用户举的例子（11-12），改叫连续语音、换掉汽车图标；设置键名不变。
-                if (sttEnabled) {
+                if (sttEnabled && !biBiVoice) {
                     // 屏蔽外放音：用户 11-04 要的，选项照他的截图，默认不屏蔽（VoiceAudioFocus）。
                     VoiceOtherAudioItem()
                     var pillResume by remember { mutableStateOf(SettingsPreferences.isSttPillResume(context)) }
@@ -178,6 +195,8 @@ fun SpeechToTextSettingsContent(
                         checked = remoteTyping, onCheckedChange = { remoteTyping = it; SettingsPreferences.setSttRemoteTyping(context, it) })
                 }
             }
+
+            if (biBiVoice && sttEnabled) return@Column
 
             // 模型名（Paraformer、SenseVoice…）多数人看不懂：先给一个按手机和用法自动选好的入口。
             SettingsSection(title = "不知道怎么选") {

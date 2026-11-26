@@ -49,6 +49,7 @@ data class InputUIState(
     val schemePreparing: String? = null,
     val voiceRecognitionState: RecognitionState = RecognitionState.IDLE,
     val voiceRecognizedText: String = "",
+    val voiceUsesBiBi: Boolean = false,
     val voiceAmplitude: Float = 0f,
     /** 语音输入中把键盘收成底部悬浮条（仿 Gboard），语音继续听写。 */
     val voiceCollapsed: Boolean = false,

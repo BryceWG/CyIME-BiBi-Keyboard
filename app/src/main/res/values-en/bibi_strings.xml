@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bibi_space_voice">Use BiBi for spacebar dictation</string>
+    <string name="bibi_space_voice_description">Set the spacebar hold action to Talk and enable external keyboard integration (AIDL) in BiBi Keyboard.</string>
+    <string name="bibi_name">BiBi Keyboard</string>
+    <string name="bibi_not_installed">Install BiBi Keyboard first.</string>
+    <string name="bibi_connection_failed">Could not connect to the BiBi speech service.</string>
+    <string name="bibi_busy">BiBi Keyboard is already recognizing speech.</string>
+    <string name="bibi_voice_disabled">Enable external keyboard integration (AIDL) in BiBi Keyboard.</string>
+    <string name="bibi_vendor_unsupported">The current BiBi recognizer does not accept audio from external keyboards.</string>
+    <string name="bibi_timeout">BiBi Keyboard did not return a result in time.</string>
+    <string name="bibi_recognition_failed">BiBi recognition failed. Check its speech settings.</string>
+</resources>

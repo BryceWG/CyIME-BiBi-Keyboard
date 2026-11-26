@@ -92,6 +92,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kingzcheung.xime.bibi.BiBiHost
+import com.kingzcheung.xime.bibi.BiBiLinkPreferences
 import com.kingzcheung.xime.handwriting.HandwritingCandidate
 import com.kingzcheung.xime.keyboard.textMainType
 import com.kingzcheung.xime.keyboard.underlyingPage
@@ -518,7 +520,7 @@ fun KeyboardView(
             // 进入移光标时键盘不压淡、不盖字（用户 11-15：遮罩把键缝动效挡住了）；提示写在空格自己上面（SpaceKeyButton）。
             onCursorModeChange = { if (it) callbacks.onPreeditCursorMove?.invoke("preedit_cursor:0") },
             onVoiceModeChange = callbacks.onVoiceModeChange,
-            onVoiceToggle = callbacks.onVoiceStickyToggle,
+            onVoiceToggle = callbacks.onSpaceVoiceToggle,
             onVoiceHoldEnd = callbacks.onVoiceHoldEnd,
             onVoiceHoldCancel = callbacks.onVoiceHoldCancel,
             isSttEnabled = state.isSttEnabled,
@@ -1116,7 +1118,9 @@ fun KeyboardView(
                     }) else return null
                     // 「语音转文本」关着时麦克风入口不出现（工具栏和菜单都是），不再显示一个点了只弹提示的图标。
                     ToolbarButton.VOICE -> if (!state.isSttEnabled) return null else ({
-                        if (PermissionHelper.hasRecordAudioPermission(quickContext)) {
+                        if (!state.isVoiceMode && BiBiLinkPreferences.usesBiBiVoice(quickContext)) {
+                            BiBiHost.openApp(quickContext)
+                        } else if (PermissionHelper.hasRecordAudioPermission(quickContext)) {
                             if (!state.isVoiceMode) {
                                 if (keyboardState is KeyboardLayoutState.T9Pinyin) callbacks.onT9SwitchAway?.invoke()
                                 else callbacks.onCommitCandidateBeforeModeChange?.invoke()
@@ -2456,11 +2460,18 @@ fun KeyboardView(
             val isLandscapeBottom = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
 
-        state.voiceNotice?.let { notice ->
-            Box(Modifier.matchParentSize().then(Modifier.zIndex(21f)), contentAlignment = Alignment.TopCenter) {
-                Text(notice, color = keyTextColor, fontSize = 13.sp, maxLines = 2,
+        val biBiPreview = state.voiceRecognizedText.takeIf {
+            state.isVoiceMode && state.voiceSticky && state.voiceUsesBiBi && it.isNotBlank()
+        }
+        (state.voiceNotice ?: biBiPreview)?.let { text ->
+            val isPreview = state.voiceNotice == null
+            Box(Modifier.matchParentSize().zIndex(21f), contentAlignment = Alignment.TopCenter) {
+                Text(text, color = keyTextColor, fontSize = 13.sp, maxLines = if (isPreview) 1 else 2,
+                    overflow = if (isPreview) androidx.compose.ui.text.style.TextOverflow.StartEllipsis
+                        else androidx.compose.ui.text.style.TextOverflow.Clip,
                     modifier = Modifier.padding(8.dp).background(keyboardBgColor.copy(alpha = 0.95f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp).testTag("voice-notice"))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag(if (isPreview) "bibi-voice-preview" else "voice-notice"))
             }
         }
 
