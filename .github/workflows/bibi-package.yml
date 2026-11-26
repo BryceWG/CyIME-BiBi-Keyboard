@@ -1,0 +1,315 @@
+name: Sync and release CyIME BiBi
+
+on:
+  schedule:
+    - cron: '11 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cyime-bibi-upstream-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: Cyletix/CyIME
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      base: ${{ steps.source.outputs.base }}
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the next Android release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts)
+          if [[ -z "$current" ]]; then
+            echo "::error::Could not read the Android version from app/build.gradle.kts"
+            exit 1
+          fi
+
+          upstream_tags=$(gh api "repos/$UPSTREAM_REPO/releases" --paginate --jq '
+            .[] | select(.draft == false and .prerelease == false) |
+            .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+          ')
+          published_tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '
+            .[] | select(.draft == false) | .tag_name
+          ')
+
+          # Start at the fork's current version and publish queued versions in order.
+          candidates=$(printf '%s\n' "$upstream_tags" | sort -Vu | awk -F. -v current="$current" '
+            BEGIN { split(current, v, ".") }
+            $1 > v[1] || ($1 == v[1] && ($2 > v[2] || ($2 == v[2] && $3 >= v[3])))
+          ')
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            if grep -Fxq "bibi-$tag" <<< "$published_tags"; then
+              continue
+            fi
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            exit 0
+          done <<< "$candidates"
+          echo "::notice::No unpublished Android release found."
+
+      - name: Merge the upstream release tag
+        id: source
+        if: steps.upstream.outputs.tag != ''
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          base=$(git rev-parse HEAD)
+          git fetch --no-tags "https://github.com/$UPSTREAM_REPO.git" "refs/tags/$TAG"
+          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-ff -m "Merge CyIME $TAG into CyIME BiBi" "$upstream"; then
+            echo "::error::Failed to merge CyIME $TAG into fork main. Resolve the merge on main and rerun."
+            git status --short
+            exit 1
+          fi
+          commit=$(git rev-parse HEAD)
+          version_name=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts)
+          if [[ "$version_name" != "$TAG" ]]; then
+            echo "::error::Merged Android version $version_name differs from upstream release $TAG."
+            exit 1
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          git submodule sync --recursive
+          git -c protocol.file.allow=never submodule update --init --recursive
+
+      - name: Save the merged source for publishing
+        if: steps.source.outputs.commit != steps.source.outputs.base
+        env:
+          BASE: ${{ steps.source.outputs.base }}
+        run: git bundle create "$RUNNER_TEMP/source.bundle" HEAD "^$BASE"
+
+      - name: Upload the merged source
+        if: steps.source.outputs.commit != steps.source.outputs.base
+        uses: actions/upload-artifact@v7
+        with:
+          name: CyIME-BiBi-source
+          path: ${{ runner.temp }}/source.bundle
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Set up Java 21
+        if: steps.source.outputs.commit != ''
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        if: steps.source.outputs.commit != ''
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Set up uv
+        if: steps.source.outputs.commit != ''
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Set up Android SDK
+        if: steps.source.outputs.commit != ''
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.22.1
+
+      - name: Build offline translation libraries from pinned sources
+        if: steps.source.outputs.commit != ''
+        env:
+          JOBS: '2'
+        run: |
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          export WORK="$RUNNER_TEMP/cyime-offline-translate"
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          bash tools/offline_translate/build-android.sh
+          echo "CYIME_SOURCE_BUILT_TRANSLATE_DIR=$WORK/out" >> "$GITHUB_ENV"
+
+      - name: Build signed release APKs
+        if: steps.source.outputs.commit != ''
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z ${!name} ]]; then
+              echo "::error::Missing repository secret: $name"
+              exit 1
+            fi
+          done
+
+          umask 077
+          export KEYSTORE_FILE
+          KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/cyime-bibi-signing.XXXXXX")
+          trap 'rm -f "$KEYSTORE_FILE" app/keystore.properties' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          unset KEYSTORE_BASE64
+
+          export BIBI_SIGNING_CERT_SHA256
+          BIBI_SIGNING_CERT_SHA256=$(keytool -exportcert -keystore "$KEYSTORE_FILE" \
+            -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f1)
+          printf 'BIBI_SIGNING_CERT_SHA256=%s\n' "$BIBI_SIGNING_CERT_SHA256" >> "$GITHUB_ENV"
+
+          uv run --no-project --python 3.12 python - <<'PY'
+          import os
+          from pathlib import Path
+
+          def property_value(value):
+              codes = value.encode("utf-16-be")
+              return "".join(f"\\u{codes[i:i + 2].hex()}" for i in range(0, len(codes), 2))
+
+          keys = {
+              "storeFile": "KEYSTORE_FILE",
+              "storePassword": "KEYSTORE_PASSWORD",
+              "keyAlias": "KEY_ALIAS",
+              "keyPassword": "KEY_PASSWORD",
+          }
+          Path("app/keystore.properties").write_text(
+              "".join(f"{key}={property_value(os.environ[variable])}\n" for key, variable in keys.items()),
+              encoding="ascii",
+          )
+          PY
+          unset KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+
+          # Use the official Gradle CDN with the wrapper's existing SHA-256.
+          sed -i '/^distributionUrl=/s|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|' gradle/wrapper/gradle-wrapper.properties
+          bash gradlew :app:assembleRelease \
+            -Pcyime.sourceBuiltTranslateDir="$CYIME_SOURCE_BUILT_TRANSLATE_DIR" --console=plain
+
+      - name: Verify and stage APKs
+        if: steps.source.outputs.commit != ''
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/CyIME-*.apk)
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::No release APKs were produced."
+            exit 1
+          fi
+
+          mkdir -p dist
+          for apk in "${apks[@]}"; do
+            name=${apk##*/}
+            badging=$("$build_tools/aapt" dump badging "$apk")
+            grep -Fq "package: name='com.cyletix.cyime.bibi'" <<< "$badging"
+            grep -Fq "versionName='$TAG'" <<< "$badging"
+            signature=$("$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$apk")
+            grep -Fxq "Verified using v1 scheme (JAR signing): true" <<< "$signature"
+            grep -Fxq "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$signature"
+            grep -Fxq "Signer #1 certificate SHA-256 digest: $BIBI_SIGNING_CERT_SHA256" <<< "$signature"
+            cp "$apk" "dist/CyIME-BiBi-${name#CyIME-}"
+          done
+
+      - name: Upload signed APKs
+        if: steps.source.outputs.commit != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: CyIME-BiBi-release
+          path: dist/*.apk
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: package
+    if: needs.package.outputs.commit != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.package.outputs.tag }}
+      BASE: ${{ needs.package.outputs.base }}
+      COMMIT: ${{ needs.package.outputs.commit }}
+    steps:
+      - name: Checkout fork main at the merge base
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.package.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the merged source
+        if: env.COMMIT != env.BASE
+        uses: actions/download-artifact@v8
+        with:
+          name: CyIME-BiBi-source
+          path: ${{ runner.temp }}
+
+      - name: Download signed APKs
+        uses: actions/download-artifact@v8
+        with:
+          name: CyIME-BiBi-release
+          path: dist
+
+      - name: Push fork main and its release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_TOKEN: ${{ secrets.BIBI_UPSTREAM_SYNC_TOKEN }}
+        run: |
+          if [[ "$COMMIT" != "$BASE" ]]; then
+            git fetch "$RUNNER_TEMP/source.bundle" HEAD
+            [[ "$(git rev-parse FETCH_HEAD)" == "$COMMIT" ]]
+          fi
+          git merge-base --is-ancestor "$BASE" "$COMMIT"
+
+          remote_main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$remote_main" != "$BASE" && "$remote_main" != "$COMMIT" ]]; then
+            echo "::error::Fork main changed during the build. Rerun to build the updated branch."
+            exit 1
+          fi
+          if [[ -n "$WORKFLOW_TOKEN" ]] && ! git diff --quiet "$BASE" "$COMMIT" -- .github/workflows; then
+            export GH_TOKEN="$WORKFLOW_TOKEN"
+          fi
+          gh auth setup-git --hostname github.com
+          git push --atomic origin "$COMMIT:refs/heads/main" "$COMMIT:refs/tags/bibi-$TAG"
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_tag="bibi-$TAG"
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "基于 CyIME $TAG，包含说点啥语音、输入框上下文和剪贴板同步。"
+            echo
+            echo "## 上游更新"
+            echo
+            echo "[CyIME $TAG](https://github.com/$UPSTREAM_REPO/releases/tag/$TAG)"
+            echo
+            gh api "repos/$UPSTREAM_REPO/releases/tags/$TAG" --jq '.body // ""'
+          } > "$notes"
+
+          drafts=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '
+            .[] | select(.draft == true) | .tag_name
+          ')
+          if grep -Fxq "$release_tag" <<< "$drafts"; then
+            gh release upload "$release_tag" dist/*.apk --clobber
+            gh release edit "$release_tag" --draft=false --latest
+          else
+            gh release create "$release_tag" dist/*.apk --verify-tag --latest \
+              --title "CyIME · BiBi $TAG" --notes-file "$notes"
+          fi
