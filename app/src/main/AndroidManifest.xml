@@ -25,12 +25,14 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     
     <queries>
+        <package android:name="com.brycewg.asrkb" />
+        <package android:name="com.brycewg.asrkb.pro" />
         <intent>
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="image/*" />
         </intent>
     </queries>
-    <!-- 本应用组件统一使用全限定类名：applicationId（com.cyletix.cyime）与 namespace
+    <!-- 本应用组件统一使用全限定类名：applicationId（com.cyletix.cyime.bibi）与 namespace
          （com.kingzcheung.xime）不同，相对类名的解析结果取决于 AGP 版本，
          写全限定名可无歧义地指向实际类所在包。 -->
     <application
@@ -287,7 +289,7 @@
         <!-- 整屏实时字幕：常亮、横竖屏切换不重建（老人页面不能因为转屏丢字幕） -->
         <activity android:name="com.kingzcheung.xime.ui.caption.CaptionActivity"
             android:exported="false" android:launchMode="singleTask"
-            android:taskAffinity="com.kingzcheung.xime.caption" android:label="字幕"
+            android:taskAffinity="${applicationId}.caption" android:label="字幕"
             android:icon="@mipmap/caption_launcher"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode"
             android:windowSoftInputMode="adjustResize"
@@ -387,7 +389,7 @@
         <service
             android:name="com.kingzcheung.xime.service.XimeInputMethodService"
             android:exported="true"
-            android:label="CyIME"
+            android:label="@string/app_name"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
