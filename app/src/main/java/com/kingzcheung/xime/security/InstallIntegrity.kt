@@ -25,7 +25,7 @@ object InstallIntegrity {
      */
     internal val OFFICIAL_CERTS: Set<String> = setOf(
         "e0d419cbfc7715e0be5bd98e7e5a26ab7d147a67b15d0961797197e6c76c05e2",
-    )
+    ) + listOfNotNull(BuildConfig.BIBI_SIGNING_CERT_SHA256.takeIf(String::isNotEmpty))
 
     const val DOWNLOAD_URL = "https://github.com/Cyletix/CyIME/releases"
 

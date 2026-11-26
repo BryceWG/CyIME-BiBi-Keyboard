@@ -120,6 +120,9 @@ android {
 
         // 构建信息
         buildConfigField("String", "GIT_HASH", "\"${getGitHash()}\"")
+        val bibiSigningCert = providers.environmentVariable("BIBI_SIGNING_CERT_SHA256").orNull.orEmpty()
+        require(bibiSigningCert.isEmpty() || bibiSigningCert.matches(Regex("[0-9a-f]{64}")))
+        buildConfigField("String", "BIBI_SIGNING_CERT_SHA256", "\"$bibiSigningCert\"")
         buildConfigField("boolean", "BUNDLED_MODELS", (providers.gradleProperty("bundleModels").orNull == "true").toString())
         // The elder package (elder-pack-spec.md); other bundled-model builds such as the friend package keep normal behaviour.
         buildConfigField("boolean", "ELDER", (providers.gradleProperty("elderEdition").orNull == "true").toString())
