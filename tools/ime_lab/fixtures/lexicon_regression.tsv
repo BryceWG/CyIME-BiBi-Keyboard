@@ -1,5 +1,11 @@
 # CyIME 词库/排序回归用例。每个新报告先加一行再修。列：id 键盘(26/14/9/win26) 输入 期望(前缀!表示首选不能是它) 名次上限(期望须在前几位) 来源 日期 备注
 id	keyboard	input	expect	top_k	source	date	note
+sc-jiuqilaile	26	jiuqilaile	就起来了	1	对照	2026-11-28	补前 就其来了（词库整条）
+sc-zaikanshenme	26	zaikanshenme	在看什么	1	对照	2026-11-28	补前 再看什么
+sc-daihuilaile	26	daihuilaile	带回来了	1	对照	2026-11-28	补前 待会来了
+sc-jiqilaile	26	jiqilaile	记起来了	1	对照	2026-11-28	补前 及其来了
+sc-9-jiuqilaile	9	5487452453	就起来了	3	对照	2026-11-28	九键
+sc-ctl-shanghaolema	26	shanghaolema	伤好了吗	1	对照	2026-11-28	语料 伤好了吗 30 次多于 上好了吗 9 次，不动
 issue539-sx	26	sx	!S形	1	GitHub #539	2026-11-27	没打全的中英混合词（sxing 只打了 sx）不能排在常用中文词前面；不装整句模型时原来首选 S形，现在 实现
 issue539-kb	26	kb	!K宝	1	GitHub #539	2026-11-27	同上，原来首选 K宝，现在 恐怖
 issue539-xg	26	xg	!X光	1	GitHub #539	2026-11-27	报告里的另一个；108 不装模型时 X光 排第四，现在排到 西瓜 后面
