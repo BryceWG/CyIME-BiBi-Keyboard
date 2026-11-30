@@ -1524,6 +1524,7 @@ fun CandidateItem(
             style = primaryStyle,
             overflow = TextOverflow.Ellipsis,
         )
+        val followed = fit?.hideSecondary != true && (correction.isNotEmpty() || comment.isNotEmpty())
         if (learned) {
             // 不占宽度：画在字的右上角外面、候选自己的留白里，候选之间的距离和没有角标时一样（用户 11-19：编辑按钮太宽）。
             // 11-25 他：小铅笔缩到字高 0.3 看不出是铅笔，像一道斜线，难看；改成一个实心小圆点（同 Windows）。
@@ -1543,7 +1544,7 @@ fun CandidateItem(
                     .testTag("candidate-learned:$index"),
             )
         }
-        if (correction.isNotEmpty() || comment.isNotEmpty()) {
+        if (followed) {
             // 后面跟着注释时让出角标那一点，免得压到注释。
             Spacer(modifier = Modifier.width(if (learned) learnedCommentGap(fontSize) else 3.dp))
             val commentColor = if (isSelected) selectedTextColor.copy(alpha = if (opaqueComment) 1f else 0.6f) else textColor.copy(alpha = if (opaqueComment) 1f else 0.5f)
@@ -2253,7 +2254,9 @@ private fun rememberFirstScreenCount(texts: List<String>, enabled: Boolean, avai
  * 两行也放不下的仍照旧一行，滑着看完。放得下的候选不受影响。[textWidth] 只在两行时用于折行。
  */
 class CandidateFit(val fontSize: androidx.compose.ui.unit.TextUnit, val twoLines: Boolean,
-    val textWidth: Int, val totalWidth: Int)
+    val textWidth: Int, val totalWidth: Int,
+    /** 带着拼音注释（或纠错）怎么缩都放不下：这个候选不画注释，字本身缩字或折两行露全。拼音在拼音栏里还看得到。 */
+    val hideSecondary: Boolean = false)
 
 /** 两行时的行高（字号的倍数）。 */
 private const val CANDIDATE_TWO_LINE_SPACING = 1.2f
@@ -2393,21 +2396,15 @@ internal fun FixedCandidateStrip(
                 if (index !in candidates.indices || shownComments.getOrNull(index).isNullOrEmpty() || !correctedCandidates[all[index]].isNullOrEmpty()) null
                 else bodyWidth(index)
             } else null
-            fun measureFit(index: Int): CandidateFit? {
-                val full = widthAt(index)
-                if (full <= constraints.maxWidth) return null
-                val text = AnnotatedString(candidateNumberedText(all[index], index, showNumberLabels && index < candidates.size))
-                val primary = textWidths.of(text, candidatePrimaryTextStyle(fontSize, AppFonts.candidateFontFamily,
-                    index == selectedIndex))
-                val others = full - primary
+            fun fitIn(index: Int, text: AnnotatedString, primary: Int, others: Int, hideSecondary: Boolean): CandidateFit? {
                 val room = constraints.maxWidth - others
-                if (room <= 0 || primary <= 0) return null
+                if (room <= 0) return null
                 // 一行：按比例缩，每级 0.5sp，不低于原字号 3/4。
                 var size = kotlin.math.floor(fontSize.value * room / primary * 2f) / 2f
                 while (size >= fontSize.value * CANDIDATE_SHRINK_FLOOR) {
                     val width = textWidths.of(text, candidatePrimaryTextStyle(size.sp, AppFonts.candidateFontFamily,
                         index == selectedIndex))
-                    if (width <= room) return CandidateFit(size.sp, twoLines = false, width, others + width)
+                    if (width <= room) return CandidateFit(size.sp, twoLines = false, width, others + width, hideSecondary)
                     size -= 0.5f
                 }
                 // 两行：字号最大取原字号 3/4，两行要真的放进候选的高度（扣掉上下留白）。
@@ -2423,10 +2420,25 @@ internal fun FixedCandidateStrip(
                             .let { st -> inheritedTextStyle.localeList?.let { st.copy(localeList = it) } ?: st }, maxLines = 2,
                         constraints = androidx.compose.ui.unit.Constraints(maxWidth = room))
                     if (!wrapped.hasVisualOverflow && wrapped.size.height <= twoLineRoom)
-                        return CandidateFit(twoSize.sp, twoLines = true, room, others + room)
+                        return CandidateFit(twoSize.sp, twoLines = true, room, others + room, hideSecondary)
                     twoSize -= 0.5f
                 }
                 return null
+            }
+            fun measureFit(index: Int): CandidateFit? {
+                val full = widthAt(index)
+                if (full <= constraints.maxWidth) return null
+                val text = AnnotatedString(candidateNumberedText(all[index], index, showNumberLabels && index < candidates.size))
+                val primary = textWidths.of(text, candidatePrimaryTextStyle(fontSize, AppFonts.candidateFontFamily,
+                    index == selectedIndex))
+                if (primary <= 0) return null
+                // 先带着注释缩；带着注释怎么缩都放不下（平板横屏 35 字整句后面跟着 35 个音节的拼音，注释比整条还宽，
+                // 留给字的地方是负的，以前直接放弃，整句一行被栏边切掉、没有「…」），就不画注释再缩一次。
+                fitIn(index, text, primary, full - primary, hideSecondary = false)?.let { return it }
+                val bare = bodyWidth(index)  // 1.15 的学习角标不占宽度
+                if (bare == full) return null
+                if (bare <= constraints.maxWidth) return CandidateFit(fontSize, twoLines = false, primary, bare, hideSecondary = true)
+                return fitIn(index, text, primary, bare - primary, hideSecondary = true)
             }
             // 比整条还宽的长候选先缩字、再缩到两行（用户 11-01：整句候选后半截看不到）。分体中缝时照旧。
             val fits = HashMap<Int, CandidateFit?>()
