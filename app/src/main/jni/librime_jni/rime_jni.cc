@@ -141,6 +141,12 @@ public:
         return instance;
     }
 
+    // 应用的版本号（versionName），nativeInitialize 之前由 RimeEngine 设；没设时（电脑上的回放工具）写 dev。
+    std::string distribution_version_ = "dev";
+    void setDistributionVersion(const char* version) {
+        if (version && *version) distribution_version_ = version;
+    }
+
     void startup(const char* user_data_dir, const char* shared_data_dir) {
         if (!rime) {
             LOGE("Rime API not available");
@@ -159,10 +165,12 @@ public:
         traits.user_data_dir = user_data_dir;
         traits.log_dir = log_dir.c_str();
         traits.min_log_level = 1;
-        traits.app_name = "rime.kime";
-        traits.distribution_name = "Xime";
-        traits.distribution_code_name = "kime";
-        traits.distribution_version = "1.0.0";
+        traits.app_name = "rime.kime";  // 只用来给 glog 日志文件起名（FileLogger、日志页按 rime.kime 认），不改
+        // 方案里的 Lua 读得到（rime_api.get_distribution_code_name/version），万象的输入统计就显示「平台：…」：
+        // 以前是上游留下的 Xime / kime 1.0.0（11-26 他：「这个kime是什么? 我不是CyIME吗?」）。版本号由应用传进来。
+        traits.distribution_name = "CyIME";
+        traits.distribution_code_name = "CyIME";
+        traits.distribution_version = distribution_version_.c_str();
 
         LOGI("Setting up Rime with shared_data_dir=%s, user_data_dir=%s, log_dir=%s", 
              shared_data_dir, user_data_dir, log_dir.c_str());
@@ -1306,8 +1314,19 @@ public:
             // Not in that dictionary (another translator's word): Rime's own deletion by the owning translator.
             if (sentence && sentence->components().size() > 1) return 0;
             if (!context->DeleteCandidate(nativeIndex)) return 0;
+            // DeleteCandidate 只通知词典：词典不认这个词时（别的翻译器的词）它不刷新，候选栏要再按一个键才变（11-26 appoint）。
+            context->RefreshNonConfirmedComposition();
         }
         return stillOffered(context, text) ? 1 : 3;
+    }
+
+    // 候选来源的文件改了（cyime_en_memory.txt、cyime_en_demoted.txt）：同一个输入重新出候选。
+    // set_input 同一串编码不会重翻（Segmentation::Reset 只丢变了的段，没变的段带着旧候选留着），要先清掉没确认的段。
+    bool refreshComposition() {
+        if (!rime || !session_id_) return false;
+        auto session = rime::Service::instance().GetSession(static_cast<rime::SessionId>(session_id_));
+        auto* context = session ? session->context() : nullptr;
+        return context && context->RefreshNonConfirmedComposition();
     }
 
     // 长按「固定」：这个编码下排第一，固定多个按先后排（candidate_pins.cc，Windows 版同一份）。
@@ -2188,6 +2207,15 @@ Java_com_kingzcheung_xime_rime_RimeEngine_nativeInitialize(
     env->ReleaseStringUTFChars(shared_data_dir, shared_dir);
 }
 
+JNIEXPORT void JNICALL
+Java_com_kingzcheung_xime_rime_RimeEngine_nativeSetDistributionVersion(JNIEnv* env, jobject, jstring version) {
+    if (!version) return;
+    const char* value = env->GetStringUTFChars(version, nullptr);
+    if (!value) return;
+    Rime::Instance().setDistributionVersion(value);
+    env->ReleaseStringUTFChars(version, value);
+}
+
 // 创建会话（startup 只初始化引擎，session 延迟创建）
 JNIEXPORT jboolean JNICALL
 Java_com_kingzcheung_xime_rime_RimeEngine_nativeCreateSession(
@@ -2787,6 +2815,11 @@ JNIEXPORT jint JNICALL
 Java_com_kingzcheung_xime_rime_RimeEngine_nativeForgetCandidate(
     JNIEnv*, jobject, jint index, jboolean global) {
     return Rime::Instance().forgetCandidate(index, global);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_kingzcheung_xime_rime_RimeEngine_nativeRefreshComposition(JNIEnv*, jobject) {
+    return Rime::Instance().refreshComposition() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL

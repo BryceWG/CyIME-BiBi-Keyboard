@@ -392,6 +392,7 @@ class RimeEngine {
                         this.sharedDataDir = sharedDataDir
                         nativeInstallSignalHandler(userDataDir)
                         notifyDeploymentStatus(true, "正在加载输入法引擎...")
+                        nativeSetDistributionVersion(com.kingzcheung.xime.BuildConfig.VERSION_NAME)
                         nativeInitialize(userDataDir, sharedDataDir)
                         mergedAlphabet = null
                         sessionReplaced()
@@ -1455,6 +1456,8 @@ class RimeEngine {
 
     // Native 方法声明
     private external fun nativeInitialize(userDataDir: String, sharedDataDir: String)
+    /** 方案 Lua 看到的平台版本（万象输入统计「平台：CyIME 1.16.0」），在 [nativeInitialize] 之前设。 */
+    private external fun nativeSetDistributionVersion(version: String)
     private external fun nativeInstallSignalHandler(userDataDir: String)
     private external fun nativeSetVerboseLogging(enabled: Boolean)
     private external fun nativeCreateSession(): Boolean
@@ -1477,6 +1480,7 @@ class RimeEngine {
     private external fun nativeDeleteCandidateOnCurrentPage(index: Int): Boolean
     private external fun nativeDeleteCandidateByGlobalIndex(index: Int): Boolean
     private external fun nativeForgetCandidate(index: Int, global: Boolean): Int
+    private external fun nativeRefreshComposition(): Boolean
     private external fun nativeCandidatePinState(text: String): Int
     private external fun nativeSetCandidatePinned(text: String, pinned: Boolean): Boolean
     private external fun nativeCandidatePinInfo(text: String): IntArray?
@@ -1777,6 +1781,16 @@ class RimeEngine {
         if (!isCandidateRevisionCurrent(revision) || !isInitialized || !nativeHasSession() || nativeIsMaintaining()) return@locked 0
         candidateRevision.incrementAndGet()
         nativeForgetCandidate(index, global)
+    }
+
+    /**
+     * 同一个输入重新出候选：候选来源的文件改了（长按删掉的英文词记进 cyime_en_demoted.txt、忘掉回车记住的英文词）。
+     * 以前用 setInput(getInput())，同一串编码引擎不重翻，候选栏要再按一个键才变（11-26 平板：忘记 appoint）。
+     */
+    internal fun refreshComposition(): Boolean = locked {
+        if (!isInitialized || !nativeHasSession() || nativeIsMaintaining()) return@locked false
+        candidateRevision.incrementAndGet()
+        nativeRefreshComposition()
     }
 
     /**

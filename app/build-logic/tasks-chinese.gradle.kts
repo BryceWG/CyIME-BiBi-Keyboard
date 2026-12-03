@@ -105,6 +105,7 @@ val prepareChineseDictionaries by tasks.registering {
     val extraMixedWords = file("data/cyime_mixed_words.tsv")
     inputs.file(extraMixedWords)
     inputs.property("particleShortcuts", 2)
+    inputs.property("meltEngMixedLetterWords", 1)
     inputs.property("pinyinFinalNe", 1)
     inputs.property("pinyin26WordModel", 5)
     inputs.property("pinyinUAsV", 1)
@@ -204,7 +205,8 @@ val prepareChineseDictionaries by tasks.registering {
         }
         // 候选里显示表情只给表情（#496）。雾凇的 emoji.json 还套着 others.txt（英文月份、偏旁、化学式、数学和单位符号……），
         // 只开表情也出符号，开着「打符号名出符号」时加号、平方这些出两遍。只留 emoji.txt，再去掉里面的货币符号和 © ® ™
-        // （符号表里有人民币符号、版权符号这些）。
+        // （符号表里有人民币符号、版权符号这些）。others.txt 里的偏旁部首名（提手旁 扌、三点水 氵）搬进了「打符号名出符号」的
+        // opencc/cyime_symbols.txt（11-30 群友：打提手旁不出扌了），四种键盘都在词后面跟出部首。
         File(root, "opencc/emoji.json").writeText("""
             {
               "name": "Chinese to Emoji (CyIME: emoji only)",
@@ -517,6 +519,18 @@ val prepareChineseDictionaries by tasks.registering {
         }
         val mixedFloors = extraMixed.associate { it[0] to it[2].toLong() }
         fun mixedWeight(word: String) = maxOf(mixedWeights[word] ?: 1L, mixedFloors[word] ?: 1L)
+        // The letters-only ones (CyIME, Cyletix, CySync, PPT, PDF) also go into melt_eng, the English that Chinese
+        // 26 keys type without mixed input (off by default): 11-26 他「CyIME这个词英文打不出来」— before they were only
+        // in cn_en (mixed input on) and the English words scheme. Spelled as in the file; melt_eng derives the
+        // lowercase code. Words upstream already has are left alone.
+        run {
+            val enExt = File(root, "en_dicts/en_ext.dict.yaml")
+            val known = listOf("en_ext", "en").flatMap { File(root, "en_dicts/$it.dict.yaml").readLines() }
+                .map { it.substringBefore('\t') }.toSet()
+            val rows = extraMixed.map { it[0] }.filter { w -> w.all { it in 'A'..'Z' || it in 'a'..'z' } && w !in known }
+                .map { w -> w + "\t" + w + "\t" + mixedWeight(w) }
+            if (rows.isNotEmpty()) enExt.appendText((if (enExt.readText().endsWith("\n")) "" else "\n") + rows.joinToString("\n", postfix = "\n"))
+        }
         // cn_en.txt's lines, then the words it lacks, as "text<TAB>code".
         fun mixedSourceLines(): List<String> =
             File(root, "en_dicts/cn_en.txt").readLines() + extraMixed.map { it[0] + "\t" + it[1] }
@@ -785,12 +799,11 @@ val prepareChineseDictionaries by tasks.registering {
                     "    - lua_translator@*cyime_rare_chars") else sequenceOf(it) }
             .joinToString("\n")
             .replace("  filters:\n", "  filters:\n    - cyime_candidate_policy\n")
-            // ü typed as u (nusheng 女生, luxing 旅行, meinu 美女): nü and lü also read nu and lu as a fuzzy spelling
-            // at half weight, so 路 努 keep lu and nu where they make the word (lushang 路上, nuli 努力). nu alone now
-            // shows 女 first (was 怒). 2026-11-01 host bench: ü-as-u 1/12 -> 11/12, nothing else changed.
-            .replace(vuRule, vuRule + "    - fuzz/^([nl])v\$/\$1u/\n" +
-                // A mixed word's syllable (B站 = Bzhan, cyime_mixed above) is typed in lowercase.
-                "    - abbrev/^(.*[A-Z].*)\$/\\L\$1/\n")
+            // ü after n and l is typed v, as pinyin writes it (nv 女, lv 绿, nve 虐); nu and lu read only nu and lu.
+            // From 11-03 to 12-01 nü and lü also read nu and lu as a fuzzy spelling, and since the fuzzy reading
+            // counted as typed, nu showed 女 before 怒 努 and nuer 女儿 before 努尔 (26-key only).
+            // A mixed word's syllable (B站 = Bzhan, cyime_mixed above) is typed in lowercase.
+            .replace(vuRule, vuRule + "    - abbrev/^(.*[A-Z].*)\$/\\L\$1/\n")
             .also { check(it.split(vuRule).size == 2) { "Upstream v/u spelling rules changed" } }
             .let { withUserPhraseForms(withGreekLetters(withSymbolNames(withDatetimeHints(it)))) } +
             "\ncyime:\n  candidate_policy: true\n" +
@@ -999,6 +1012,20 @@ val prepareChineseDictionaries by tasks.registering {
         val flypySeparatorRules = listOf("derive/^aa\$/a'/", "derive/^oo\$/o'/", "derive/^ee\$/e'/", "abbrev/^(.).+\$/\$1'/")
             .joinToString("") { "    - \"$it\"\n" }
         doublePinyin.writeText(doublePinyin.readText().replace(flypyAbbrevOff, flypySeparatorRules + flypyAbbrevOff))
+        // Mixed words (B站, T恤, U盘) in double pinyin, 2026-11-30 (group chat, 首道双拼 with 双拼简拼 on: 「B站打不出来，
+        // 候选也找不到，想固定都没办法」): upstream ranks its cn_en table at initial_quality 0.5 (a candidate total of
+        // 1.0), below every pinyin word, and with abbreviations on each letter of bvj also reads as a syllable, so 霸占
+        // 备战 不沾 … came first and B站 was the 123rd candidate. 1.6 (total 2.1) puts the table word ahead of words read
+        // through abbreviations (1.87) and still behind words whose every syllable is typed in full (2.2): goig stays
+        // 过程, not Go程. Full pinyin's 2.2 (above) would put Go程 first. Generated schemes (首道, 自然码 …) copy it.
+        // Cloud host engine, model v10b: 514 mixed words typed by their codes, first 410 -> 490 (abbreviations on:
+        // 256 -> 478, first three 306 -> 487); 6457 sentences and 5182 words typed clean, abbreviations off and on:
+        // no first choice changes (while typing, 39 sentences show a mixed word first after an odd key, dzb 逗B).
+        val flypyCnEn = "\ncn_en:\n  dictionary: \"\"\n  user_dict: en_dicts/cn_en_flypy\n  db_class: stabledb\n" +
+            "  enable_completion: true\n  enable_sentence: false\n  initial_quality: 0.5\n"
+        check(doublePinyin.readText().split(flypyCnEn).size == 2) { "Upstream double_pinyin_flypy cn_en changed" }
+        doublePinyin.writeText(doublePinyin.readText().replace(flypyCnEn,
+            flypyCnEn.replace("initial_quality: 0.5", "initial_quality: 1.6")))
         // enable_correction: upstream flypy has no such line, so the replace below never applied and double pinyin had
         // no corrector at all. With it on, the keyboard decides: 双拼邻键纠错 on sends its layout (full correction), off
         // sends it marked "~;" so only a pair that spells nothing is corrected (wp for wo had no candidate at all).
