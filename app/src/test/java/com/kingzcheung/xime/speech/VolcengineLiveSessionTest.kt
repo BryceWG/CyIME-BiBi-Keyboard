@@ -110,6 +110,125 @@ class VolcengineLiveSessionTest {
         assertFalse(server.connected.await(300, TimeUnit.MILLISECONDS))
     }
 
+    @Test fun lateFinalWaitsForTheServerAndReplacesThePreview() {
+        val partials = CopyOnWriteArrayList<String>()
+        val partialReceived = CountDownLatch(1)
+        val sawRelease = CountDownLatch(1)
+        val allowFinal = CountDownLatch(1)
+        server.replies = { index, last ->
+            if (last) {
+                sawRelease.countDown()
+                allowFinal.await(5, TimeUnit.SECONDS)
+                serverFrame("周五开会了吗？", -index - 1, last = true)
+            } else serverFrame("周五开花", index + 1)
+        }
+        val session = VolcengineSpeechApi.LiveSession(client, "ws://127.0.0.1:${server.port}/api/v3/sauc/bigmodel", "", "test", "x",
+            { code, _ -> "HTTP $code" }) { partials += it; partialReceived.countDown() }
+        session.feed(ByteArray(3200 * 3))
+        assertTrue(partialReceived.await(5, TimeUnit.SECONDS))
+        val final = java.util.concurrent.FutureTask { session.finish(5_000) }
+        Thread(final, "AsrDelayedFinal").start()
+        try {
+            assertTrue(sawRelease.await(5, TimeUnit.SECONDS))
+            try { final.get(350, TimeUnit.MILLISECONDS); fail("提前当作定稿") }
+            catch (_: java.util.concurrent.TimeoutException) { }
+        } finally { allowFinal.countDown() }
+        assertEquals("周五开会了吗？", final.get(5, TimeUnit.SECONDS))
+        assertEquals(listOf("周五开花"), partials)
+    }
+
+    @Test fun cancellationAfterPreviewDoesNotCommitItOrUseLocalFallback() {
+        val seen = CountDownLatch(1)
+        val finals = mutableListOf<String>()
+        val notices = mutableListOf<String>()
+        var fallbackCalls = 0
+        server.replies = { index, _ -> serverFrame("未说完", index + 1) }
+        val session = VolcengineSpeechApi.LiveSession(client, "ws://127.0.0.1:${server.port}/api/v3/sauc/bigmodel", "", "test", "x",
+            { code, _ -> "HTTP $code" }) { seen.countDown() }
+        val backend = OnlineApiAsrBackend(org.mockito.kotlin.mock<android.content.Context>(), { fallbackCalls++; null }, notices::add)
+        backend.setCallbacks(finals::add, onStateChange = {}, onError = { fail(it) })
+        installLoopbackSession(backend, session)
+        backend.processAudioChunk(ByteArray(9600))
+        assertTrue(seen.await(5, TimeUnit.SECONDS))
+        backend.cancel()
+        backend.stop()
+        assertTrue(finals.isEmpty())
+        assertTrue(notices.isEmpty())
+        assertEquals(0, fallbackCalls)
+    }
+
+    private fun installLoopbackSession(backend: OnlineApiAsrBackend, session: VolcengineSpeechApi.LiveSession) {
+        // The product accepts only the official host for live sessions. Install the loopback transport for this recording.
+        OnlineApiAsrBackend::class.java.getDeclaredField("live").apply { isAccessible = true }.set(backend, session)
+    }
+
+    @Test fun disconnectAfterPreviewWithNoModelKeepsLatestRevisionOnce() =
+        assertDisconnectOutcome(null, "明天见，下午开会。", expectedServerPunctuation = true)
+
+    @Test fun disconnectAfterPreviewWithEmptyLocalResultKeepsLatestRevisionOnce() =
+        assertDisconnectOutcome(" ", "明天见，下午开会。", expectedServerPunctuation = true)
+
+    @Test fun disconnectAfterPreviewPrefersLocalWholeRecordingOverAppendingToPreview() =
+        assertDisconnectOutcome("明天见，下午开好会", "明天见，下午开好会", expectedServerPunctuation = false)
+
+    @Test fun disconnectBeforeFirstPreviewWithoutLocalWordsReportsError() =
+        assertDisconnectOutcome(" ", null, expectedServerPunctuation = false, withPreview = false)
+
+    private fun assertDisconnectOutcome(localText: String?, expected: String?, expectedServerPunctuation: Boolean,
+                                        withPreview: Boolean = true) {
+        val preview = "明天见，下午开会。"
+        val partials = CopyOnWriteArrayList<String>()
+        val finals = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val notices = mutableListOf<String>()
+        val previewArrived = CountDownLatch(1)
+        val localPcm = java.io.ByteArrayOutputStream()
+        val local = localText?.let { recognized ->
+            object : AsrBackend {
+                override val name = "test"
+                private var deliver: (String) -> Unit = {}
+                override fun setCallbacks(onResult: (String) -> Unit, onPartialResult: ((String) -> Unit)?,
+                                          onStateChange: (RecognitionState) -> Unit, onError: (String) -> Unit) {
+                    deliver = onResult
+                }
+                override fun initialize() = true
+                override fun start() = true
+                override fun processAudioChunk(buffer: ByteArray) { localPcm.write(buffer) }
+                override fun stop() { deliver(recognized) }
+                override fun release() {}
+                override fun cancel() {}
+                override fun isAvailable() = true
+            }
+        }
+        server.replies = { i, last ->
+            when {
+                last -> { server.dropConnection(); null }
+                !withPreview -> null
+                i == 0 -> serverFrame("明天见", i + 1)
+                else -> serverFrame(preview, i + 1)
+            }
+        }
+        val session = VolcengineSpeechApi.LiveSession(client, "ws://127.0.0.1:${server.port}/api/v3/sauc/bigmodel", "", "test", "x",
+            { code, _ -> "HTTP $code" }) {
+            partials += it
+            if (it == preview) previewArrived.countDown()
+        }
+        val backend = OnlineApiAsrBackend(org.mockito.kotlin.mock<android.content.Context>(), { local }, notices::add)
+        backend.setCallbacks(finals::add, onStateChange = {}, onError = errors::add)
+        installLoopbackSession(backend, session)
+        val pcm = ByteArray(3200 * 7) { (it % 123).toByte() }
+        backend.processAudioChunk(pcm)
+        if (withPreview) assertTrue(previewArrived.await(5, TimeUnit.SECONDS))
+        backend.stop()
+        backend.stop()
+        assertEquals(if (withPreview) listOf("明天见", preview) else emptyList<String>(), partials.toList())
+        assertEquals(listOfNotNull(expected), finals)
+        assertEquals(expectedServerPunctuation, backend.resultKeepsPunctuation)
+        assertEquals(if (expected == null) 1 else 0, errors.size)
+        assertEquals(if (expected == null) 0 else 1, notices.size)
+        if (local != null) assertTrue("本地补识别应收到整段原音", pcm.contentEquals(localPcm.toByteArray()))
+    }
+
     private fun serverFrame(text: String, sequence: Int, last: Boolean = false): ByteArray {
         val payload = api.gzip(JSONObject().put("result", JSONObject().put("text", text)).toString().toByteArray())
         val flags = api.FLAG_SEQUENCE or (if (last) api.FLAG_LAST else 0)
@@ -191,6 +310,8 @@ class VolcengineLiveSessionTest {
             }
             output.write(head); output.write(payload); output.flush()
         }
+
+        fun dropConnection() { peer?.close() }
 
         override fun close() {
             runCatching { peer?.close() }

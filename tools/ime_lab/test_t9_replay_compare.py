@@ -64,6 +64,13 @@ def add_host_fingerprints(path, runtime="host", **protocol_extra):
 
 
 class ReplayComparisonTest(unittest.TestCase):
+    def test_key_start_interval_cannot_be_compared_to_legacy_post_key_sleep(self):
+        write_run(self.candidate)
+        add_host_fingerprints(self.baseline)
+        add_host_fingerprints(self.candidate, key_timing="from_key_start")
+        with self.assertRaisesRegex(audit.EvidenceError, "protocol_settings differs"):
+            compare.compare_runs(self.baseline, self.candidate)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -101,6 +101,7 @@ import com.kingzcheung.xime.keyboard.KeyboardPage
 import com.kingzcheung.xime.keyboard.MainType
 import com.kingzcheung.xime.keyboard.OverlayRoute
 import com.kingzcheung.xime.keyboard.PanelType
+import com.kingzcheung.xime.rime.PinyinSyllableChoices
 import com.kingzcheung.xime.rime.RimeProcessResult
 import com.kingzcheung.xime.keyboard.ToolbarAction
 import com.kingzcheung.xime.keyboard.ToolbarButton
@@ -188,6 +189,8 @@ internal fun remainingSentenceSyllables(
 ): List<com.kingzcheung.xime.rime.PinyinSyllableOption> = selected
     .filter { it.start >= consumed }
     .map { it.copy(start = it.start - consumed, end = it.end - consumed) }
+
+private class PendingSyllableEdit(val owner: PinyinSyllableChoices, var deletes: Int)
 
 @Composable
 fun KeyboardView(
@@ -664,6 +667,9 @@ fun KeyboardView(
     ) {
         // 候选栏随键盘半速放大：按卡片实际尺寸算，调节尺寸时跟着预览走；剪贴板上拉和搜索时卡片临时变高，不跟。
         val barScaleFrozen = LocalClipboardPanelExpansion.current != null || state.clipboardSearchVisible
+        // 翻译栏、工具面板是撑在键盘上面多出来的一截，卡片变高了按键没变大：候选栏不能跟着放大。以前开翻译栏时
+        // 候选栏被放大一点、按键行被压矮往下挪（12-02 平板九键实测第一行下移 7 px，工具栏图标变大）。
+        val toolPanelAboveDp = toolPanelExtraHeight(state.toolPanelVisible, state.toolPanelDisplay, state.toolPanelCompact)
         val candidateBarScaleState = remember {
             mutableFloatStateOf(candidateBarScale(
                 (if (state.isFloatingMode) cardWidthDp else state.keyboardWidthDp.takeIf { it > 0 }
@@ -682,7 +688,7 @@ fun KeyboardView(
             .inlineQuickActionGestures(inlineEditor).onSizeChanged { size ->
             if (!barScaleFrozen && size.width > 0 && size.height > 0) {
                 candidateBarScaleState.floatValue = candidateBarScale(size.width / resizeControlDensity.density,
-                    size.height / resizeControlDensity.density - renderedBottomPaddingDp)
+                    candidateBarScalePanelHeightDp(size.height / resizeControlDensity.density, renderedBottomPaddingDp, toolPanelAboveDp))
             }
         }) {
         if (backgroundMotion != null && backgroundImageSlot != null) {
@@ -1394,8 +1400,13 @@ fun KeyboardView(
                     preedit = candidateState.value.preeditText,
                     openFrom = preeditOrigin.value)
             })
+            // 候选栏上面撑着的翻译栏、工具面板、搜索栏：拼音气泡、小签、编辑条摆到它们上面。
+            val preeditLiftPx = with(LocalDensity.current) {
+                preeditPopupLiftDp(state.toolPanelVisible, state.toolPanelDisplay, state.toolPanelCompact,
+                    state.clipboardSearchVisible, state.clipboardSearchResultsHeight, state.clipboardSearchInline).dp.roundToPx()
+            }
             // 气泡和「紧贴候选上方」的小签点开后，都是同一个原来的编辑条，浮在键盘上方（11-21 他要求小签点开也恢复原样，不缩小）。
-            drawPreeditEditor?.invoke()
+            CompositionLocalProvider(LocalPreeditPopupLiftPx provides preeditLiftPx) { drawPreeditEditor?.invoke() }
 
             // 候选栏与展开页共用：展开页从同一版本中实际显示的候选之后接着排。
             var visibleBarAssociations by remember(singleCharFilter) { mutableStateOf(emptyList<String>()) }
@@ -1566,6 +1577,7 @@ fun KeyboardView(
                     state.inputProfile.scheme == com.kingzcheung.xime.settings.InputScheme.STROKE),
                 LocalSentenceSelection provides sentenceDragOwnerState,
                 LocalPreeditOrigin provides preeditOrigin,
+                LocalPreeditPopupLiftPx provides preeditLiftPx,
                 LocalSentenceCandidateHighlight provides sentenceEdit?.let { owner ->
                     val replacement = sentenceReplacement(owner)
                     SentenceCandidateHighlight(owner.sentence(replacement), owner.start, owner.start + replacement.length)
@@ -1641,6 +1653,10 @@ fun KeyboardView(
                     onDismissClipboardPreview = {
                         toolbarFeedback()
                         callbacks.onDismissClipboardPreview?.invoke()
+                    },
+                    onDismissInlineSuggestions = {
+                        toolbarFeedback()
+                        callbacks.onDismissInlineSuggestions?.invoke()
                     },
                     onOpenClipboard = {
                         toolbarFeedback()
@@ -1844,16 +1860,56 @@ fun KeyboardView(
                     state.inputProfile.language == com.kingzcheung.xime.settings.InputLanguage.CHINESE &&
                     state.inputProfile.capabilities.editablePinyin && candidateState.value.isComposing
                 val merged14 = state.inputProfile.layout == com.kingzcheung.xime.settings.InputLayout.MERGED14
-                var syllableChoices by remember(state.inputSessionId, state.currentSchemaId, merged14) {
-                    mutableStateOf<com.kingzcheung.xime.rime.PinyinSyllableChoices?>(null)
+                // 选音和撤销已经返回新一版读音，保留到下一帧，避免等第二次查询时退格误删原码。
+                var syllableSnapshot by remember(state.inputSessionId, state.currentSchemaId, state.inputProfile.layout, canChooseSyllable) {
+                    mutableStateOf<PinyinSyllableChoices?>(null)
+                }
+                val syllableChoices = syllableSnapshot?.takeIf { it.engineRevision == syllableRevision }
+                // 查询简拼读音时不能短暂露出会直接上屏的符号，也不能沿用上一次输入的可点选项。
+                var syllablePending by remember(state.inputSessionId, state.currentSchemaId, state.inputProfile.layout, syllableRevision, canChooseSyllable) {
+                    mutableStateOf(canChooseSyllable && syllableChoices == null && callbacks.onRequestPinyinSyllables != null)
                 }
                 var syllableRequest by remember { mutableIntStateOf(0) }
-                LaunchedEffect(canChooseSyllable, syllableRevision, state.inputSessionId, state.currentSchemaId, merged14) {
+                var pendingEdit by remember { mutableStateOf<PendingSyllableEdit?>(null) }
+                DisposableEffect(state.inputSessionId, state.currentSchemaId, state.inputProfile.layout, canChooseSyllable) {
+                    onDispose { pendingEdit = null }
+                }
+                fun currentSyllable(owner: PinyinSyllableChoices): Boolean {
+                    val current = candidateState.value
+                    return current.isComposing && owner.inputSessionId == state.inputSessionId && owner.schemaId == state.currentSchemaId &&
+                        owner.engineRevision == current.engineRevision && owner.inputText == current.inputText
+                }
+                // index 为空表示撤销。每次只发一个编辑，连按退格需等上一个编辑返回最新的锁定数。
+                fun editSyllable(owner: PinyinSyllableChoices, index: Int?, deletes: Int = 0) {
+                    val edit = PendingSyllableEdit(owner, deletes)
+                    pendingEdit = edit
+                    fun finish(updated: PinyinSyllableChoices?, notConsumed: Boolean = false) {
+                        if (pendingEdit !== edit) return
+                        pendingEdit = null
+                        // 拒绝选音时原快照仍有效。换码后到达的失败回调不能触发普通删除。
+                        val next = updated ?: owner
+                        if (!currentSyllable(next)) return
+                        syllableSnapshot = next
+                        if (owner.inputText != next.inputText) return
+                        if (notConsumed) edit.deletes++
+                        if (edit.deletes == 0) return
+                        if (!notConsumed && next.chosen > 0 && callbacks.onUndoPinyinSyllable != null) {
+                            editSyllable(next, null, edit.deletes - 1)
+                        } else repeat(edit.deletes) {
+                            if (currentSyllable(next)) callbacks.onKeyPress("delete", false)
+                        }
+                    }
+                    if (index != null) callbacks.onSelectPinyinSyllable?.invoke(owner, index) { finish(it) }
+                    else callbacks.onUndoPinyinSyllable?.invoke(owner, { finish(null, notConsumed = true) }) { finish(it) }
+                }
+                LaunchedEffect(canChooseSyllable, syllableRevision, state.inputSessionId, state.currentSchemaId, state.inputProfile.layout) {
                     val request = ++syllableRequest
-                    if (!canChooseSyllable) syllableChoices = null
-                    else callbacks.onRequestPinyinSyllables?.invoke(syllableRevision) { choices ->
-                        if (request == syllableRequest && candidateState.value.engineRevision == syllableRevision)
-                            syllableChoices = choices
+                    if (pendingEdit?.owner?.engineRevision != syllableRevision) pendingEdit = null
+                    if (syllablePending) callbacks.onRequestPinyinSyllables?.invoke(syllableRevision) { choices ->
+                        if (request == syllableRequest && candidateState.value.engineRevision == syllableRevision) {
+                            syllableSnapshot = choices
+                            syllablePending = false
+                        }
                     }
                     try { kotlinx.coroutines.awaitCancellation() }
                     finally { if (request == syllableRequest) syllableRequest++ }
@@ -1922,8 +1978,9 @@ fun KeyboardView(
                         keyBackgroundColor = keyBgColor,
                         bottomPaddingDp = renderedBottomPaddingDp,
                         singleCharFilter = singleCharFilter,
-                        railSymbols = if (sentenceEdit != null || canChooseSyllable && merged14) emptyList() else customRailSymbols?.takeIf { it.isNotEmpty() },
+                        railSymbols = if (sentenceEdit != null || syllablePending || canChooseSyllable && merged14) emptyList() else customRailSymbols?.takeIf { it.isNotEmpty() },
                         railPinyinOptions = if (sentenceEdit != null) sentenceOptions.map { it.pinyin } else railPinyinOptions,
+                        railSyllableStart = syllableChoices?.options?.firstOrNull()?.start,
                         railPinyinNear = railPinyinNear,
                         choosingMergedLetter = syllableChoices?.letterGroup != null,
                         railSelectedPinyinIndex = if (sentenceEdit != null) sentenceOptions.indexOfFirst { it.selected } else railSelectedPinyinIndex,
@@ -1999,11 +2056,9 @@ fun KeyboardView(
                                 }
                             } else {
                                 val snapshot = syllableChoices
-                                if (snapshot != null && snapshot.engineRevision == candidateState.value.engineRevision) {
-                                    val request = syllableRequest
-                                    callbacks.onSelectPinyinSyllable?.invoke(snapshot, index) { updated ->
-                                        if (request == syllableRequest) syllableChoices = updated
-                                    }
+                                if (snapshot != null && currentSyllable(snapshot) && pendingEdit == null &&
+                                    callbacks.onSelectPinyinSyllable != null) {
+                                    editSyllable(snapshot, index)
                                 }
                             }
                         },
@@ -2036,14 +2091,13 @@ fun KeyboardView(
                                 }
                             } else {
                                 // 与九键左栏同一规则：选过拼音时，删除键先撤销最后选的那个拼音，没有可撤销的才删字。
-                                val snapshot = syllableChoices
-                                val undo = callbacks.onUndoPinyinSyllable
-                                if (snapshot != null && snapshot.chosen > 0 && undo != null &&
-                                    snapshot.engineRevision == candidateState.value.engineRevision) {
-                                    val request = syllableRequest
-                                    undo(snapshot, { callbacks.onKeyPress("delete", false) }) { updated ->
-                                        if (request == syllableRequest) syllableChoices = updated
-                                    }
+                                val snapshot = syllableSnapshot
+                                val edit = pendingEdit
+                                if (edit != null && edit.owner.letterGroup == null && currentSyllable(edit.owner)) {
+                                    edit.deletes++
+                                } else if (snapshot != null && snapshot.chosen > 0 && currentSyllable(snapshot) &&
+                                    callbacks.onUndoPinyinSyllable != null) {
+                                    editSyllable(snapshot, null)
                                 } else {
                                     callbacks.onKeyPress("delete", false)
                                 }
@@ -2548,6 +2602,8 @@ fun KeyboardView(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = { callbacks.onSwitchKeyboard?.invoke() }) {
+                            // 放在按钮里不放外层：KeyboardView 内容 lambda 的寄存器数贴着上限。
+                            SplitGapTouchCover()
                             Text("切换输入法", color = keyTextColor)
                         }
                         TextButton(onClick = { callbacks.onHideKeyboard?.invoke() }) {
@@ -2993,6 +3049,7 @@ private class PinCardAction(val label: String, val tag: String, val icon: PinCar
 @Composable
 private fun CandidatePinCard(word: String, note: String?, actions: List<PinCardAction>, modifier: Modifier,
     onCancel: () -> Unit, parts: List<String>?, onPart: (Int) -> Unit) {
+    SplitGapTouchCover()
     val cardColors = keyboardCardColors()
     val tag = "forget-learning-confirm"
     Box(
@@ -3087,6 +3144,7 @@ internal fun KeyboardConfirmCard(title: String, message: String, confirmLabel: S
     extra2Label: String? = null, onExtra2: () -> Unit = {},
     /** 长按首选整句时拆出的词；点一个只重选它。 */
     parts: List<String>? = null, onPart: (Int) -> Unit = {}) {
+    SplitGapTouchCover()
     val cardColors = keyboardCardColors()
     Box(
         modifier = modifier
@@ -3292,7 +3350,9 @@ private fun ClipboardSearchResults(
 /**
  * 「键盘滑动」移光标：在键盘上横着滑过 60dp 后按格移动光标。字母键盘（含九键、笔画）和数字页、常用符号页共用这一套；
  * 以前只有字母键盘接了，切到数字页、常用符号页就滑不动（用户反馈 10-31「左右快捷横移在部分界面不可用」）。
- * [suppressCursorMove] 由页面里的语言键、退格左滑等置位，这一下手势不再当成移光标。
+ * [suppressCursorMove] 由页面里的 Shift、语言键、退格左滑等置位，按在这些键上的那根手指不当成移光标。
+ * 一指按住 Shift、另一指在键盘上滑是选中文字，同长按空格移光标（用户 11-22）；跟哪根手指见 [KeyboardSwipeFingers]。
+ * 只认真按着的 Shift：单次大写（含句首自动大写）亮着时滑动照旧只移光标，不变成选中。
  */
 @Composable
 private fun keyboardSwipeCursor(onCursorMove: ((Int) -> Unit)?, inputPreferences: KeyboardInputPreferences,
@@ -3303,46 +3363,76 @@ private fun keyboardSwipeCursor(onCursorMove: ((Int) -> Unit)?, inputPreferences
     if (onCursorMove == null || inputPreferences.cursorGesture != CursorGestureMode.KEYBOARD) return Modifier
     return Modifier.pointerInput(inputPreferences.cursorStepDp, inputPreferences.cursorSwipeLines, cursorUnitPx) {
         val fallbackStepPx = inputPreferences.cursorStepDp * cursorUnitPx
-        val activationThresholdPx = 60.dp.toPx()
+        val activationThresholdPx = KEYBOARD_SWIPE_CURSOR_START_DP.dp.toPx()
         awaitEachGesture {
             suppressCursorMove.value = false
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val first = awaitFirstDown(requireUnconsumed = false)
+            val fingers = KeyboardSwipeFingers<androidx.compose.ui.input.pointer.PointerId>()
+            fingers.onEvent(listOf(first.id), suppressCursorMove.value, active = false)
+            var trackedId = fingers.tracked
+            var origin = first.position
             var isCursorGesture = false
-            val cursorSteps = CursorStepAccumulator(fallbackStepPx)
-            var lastX = down.position.x
-
-            do {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                val dx = change.position.x - down.position.x
-                val dy = change.position.y - down.position.y
-
-                if (!change.pressed) {
-                    if (isCursorGesture) {
-                        event.changes.forEach { it.consume() }
-                        SpaceAfterCursorGuard.mark(change.uptimeMillis)
-                    }
-                    break
+            var cursorSteps = CursorStepAccumulator(fallbackStepPx)
+            var lastX = first.position.x
+            fun stopCursor(uptimeMillis: Long?) {
+                if (isCursorGesture) {
+                    uptimeMillis?.let { SpaceAfterCursorGuard.mark(it) }
+                    SpaceCursorShift.end()
                 }
-                if (suppressCursorMove.value || change.isConsumed) break
-                if (abs(dx) > abs(dy) * 4f) {
+                isCursorGesture = false
+            }
 
-                    if (!isCursorGesture && abs(dx) > activationThresholdPx) {
-                        isCursorGesture = true
-                        lastX = change.position.x
-                        CursorLineMetrics.request()
+            try {
+                do {
+                    val event = awaitPointerEvent()
+                    val downs = event.changes.filter { it.pressed && !it.previousPressed }
+                    fingers.onEvent(downs.map { it.id }, suppressCursorMove.value, isCursorGesture)
+                    if (fingers.tracked != trackedId) {
+                        trackedId = fingers.tracked
+                        downs.firstOrNull { it.id == trackedId }?.let {
+                            origin = it.position
+                            lastX = it.position.x
+                            cursorSteps = CursorStepAccumulator(fallbackStepPx)
+                        }
                     }
+                    val change = trackedId?.let { id -> event.changes.firstOrNull { it.id == id } }
+                    if (change != null && change !in downs) {
+                        val dx = change.position.x - origin.x
+                        val dy = change.position.y - origin.y
+                        if (!change.pressed) {
+                            if (isCursorGesture) event.changes.forEach { it.consume() }
+                            stopCursor(change.uptimeMillis)
+                            fingers.release(change.id)
+                            trackedId = null
+                        } else if (change.isConsumed) {
+                            // 键自己接走了这根手指（退格左滑、角标上下滑等）：这根不再移光标，同原来。
+                            stopCursor(null)
+                            fingers.release(change.id)
+                            trackedId = null
+                        } else if (keyboardSwipeHorizontal(dx, dy)) {
+                            if (!isCursorGesture && kotlin.math.abs(dx) > activationThresholdPx) {
+                                isCursorGesture = true
+                                lastX = change.position.x
+                                // 按住 Shift 滑是选中；单次大写不算（见上）。
+                                SpaceCursorShift.begin(oneShotShift = false)
+                                CursorLineMetrics.request()
+                            }
 
-                    if (isCursorGesture) {
-                        event.changes.forEach { it.consume() }
-                        cursorSteps.stepPx = lineCursorStepPx(cursorRootView.width / 2f,
-                            inputPreferences.cursorSwipeLines, CursorLineMetrics.charsPerLine, fallbackStepPx, cursorUnitPx)
-                        val steps = cursorSteps.move(change.position.x - lastX)
-                        lastX = change.position.x
-                        if (steps != 0) currentOnCursorMove.value?.invoke(steps)
+                            if (isCursorGesture) {
+                                event.changes.forEach { it.consume() }
+                                cursorSteps.stepPx = lineCursorStepPx(cursorRootView.width / 2f,
+                                    inputPreferences.cursorSwipeLines, CursorLineMetrics.charsPerLine, fallbackStepPx, cursorUnitPx)
+                                val steps = cursorSteps.move(change.position.x - lastX)
+                                lastX = change.position.x
+                                if (steps != 0) currentOnCursorMove.value?.invoke(steps)
+                            }
+                        }
                     }
-                }
-            } while (true)
+                    // 还有手指按着（比如按住 Shift 的那根）就接着等：松开滑动的手指再滑一次照样能移、能选。
+                } while (event.changes.any { it.pressed })
+            } finally {
+                if (isCursorGesture) SpaceCursorShift.end()
+            }
         }
     }
 }

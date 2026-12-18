@@ -333,7 +333,8 @@ internal object VolcengineSpeechApi {
         private val done = CountDownLatch(1)
         @Volatile private var text: String? = null
         @Volatile private var failure: String? = null
-        @Volatile private var latest = ""
+        @Volatile var latestTranscript = ""
+            private set
 
         private fun end(result: String?, error: String?) {
             if (!ended.compareAndSet(false, true)) return
@@ -417,9 +418,9 @@ internal object VolcengineSpeechApi {
                 }
                 if (frame.type != FULL_SERVER_RESPONSE) return
                 // 中间结果只在有字时更新，最后一条万一是空的也不丢前面认出的字。
-                val changed = resultText(frame.json)?.takeIf { it.isNotEmpty() && it != latest }?.also { latest = it } != null
-                if (frame.last) { end(latest, null); webSocket.close(1000, null) }
-                else if (changed) onPartial(latest)
+                val changed = resultText(frame.json)?.takeIf { it.isNotEmpty() && it != latestTranscript }?.also { latestTranscript = it } != null
+                if (frame.last) { end(latestTranscript, null); webSocket.close(1000, null) }
+                else if (changed) onPartial(latestTranscript)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

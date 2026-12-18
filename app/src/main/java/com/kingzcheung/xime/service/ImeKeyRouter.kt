@@ -2,7 +2,6 @@ package com.kingzcheung.xime.service
 
 import android.util.Log
 import android.view.KeyEvent
-import com.kingzcheung.xime.association.AssociationManager
 import com.kingzcheung.xime.keyboard.OverlayRoute
 import com.kingzcheung.xime.rime.RimeCandidate
 import com.kingzcheung.xime.rime.resolveRimeCandidateIndex
@@ -95,7 +94,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         val plan = when {
             ctrl -> EnterKeyAction.ctrlEnter(options, type, terminal)
             shift -> EnterKeyAction.shiftEnter(options, type, terminal)
-            else -> EnterKeyAction.enter(options, type, terminal, appSend = SettingsPreferences.isEnterSendsEnabled(service))
+            else -> EnterKeyAction.enter(options, type, terminal, appSend = SettingsPreferences.isEnterSendsEnabled(service),
+                hint = info?.hintText)
         }
         // Ctrl+回车在没声明动作的框里执行「发送」；有的应用不理这个动作，见 [sendWithFallback]。
         if (ctrl && !terminal && plan == EnterKeyAction.EditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND))
@@ -190,9 +190,12 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 val literal = when (key) {
                     "space" -> " "
                     "word_separator" -> "'"
-                    else -> if (key.length == 1) { if (shifted) key.uppercase() else key } else ""
+                    // 数字键盘左栏、数字行里自己填的多字内容（手机号、短语）照填的字上屏（12-02 群友：登录页手机号框里
+                    // 把左栏改成手机号，点了没反应）。以前这里只认一个字，多字的一律当功能键丢掉。框收不下的字（中文）照旧不上。
+                    else -> if (key.length == 1) { if (shifted) key.uppercase() else key }
+                        else if (DirectFieldPhrases.isCellText(key, sideCellTexts())) key else ""
                 }
-                commitDirectFieldLiteral(literal)
+                commitDirectFieldTyped(literal)
                 // 上屏时已清过候选栏；邮箱框接着可能给了邮箱后缀，别再清掉。
                 if (literal.isNotEmpty()) return true
             }
@@ -204,30 +207,123 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         return true
     }
 
+    /**
+     * 屏幕键盘在直接上屏的框里打的字（数字键盘、数字行、角标、长按）。手机号、数字、邮箱框里打的一个数字：
+     * 先把短语表、记下的号码读进内存（按键队列里读文件），输入框报光标变了时再给（见 [offerDirectFieldDigitPhrases]）。
+     */
+    internal suspend fun commitDirectFieldTyped(literal: String): Boolean {
+        val offerPhrases = literal.length == 1 && literal[0] in '0'..'9' && directFieldOffersPhrases()
+        if (offerPhrases) {
+            if (DigitPhrases.isEnabled(service)) DigitPhrases.phrases(service)
+            if (NumberHistory.isEnabled(service)) NumberHistory.load(service)
+        }
+        return commitDirectFieldLiteral(literal, offerPhrases)
+    }
+
     /** Not a paste API: only a keyboard key or explicit keyboard-symbol gesture uses it. */
-    internal suspend fun commitDirectFieldLiteral(text: String): Boolean = withEditor {
+    internal suspend fun commitDirectFieldLiteral(text: String, offerPhrases: Boolean = false): Boolean = withEditor {
         if (!usesDirectFieldInput) return@withEditor false
         val literal = service.editorInputPolicy.field.typedLiteral(text)
         service.predictionManager.invalidatePendingPredictions()
         service.candidateState.value = CandidateState()
+        directDigitOfferPending = false
         if (literal.isEmpty()) return@withEditor true
+        // 和发出数字在同一段主线程里记下：输入框改完才报光标，报来时一定看得到这个标记。
+        directDigitOfferPending = offerPhrases
+        deliverDirectFieldLiteral(literal)
+    }
+
+    /** 直接上屏的框里送出一段已经按框过滤过的字：数字类、密码框按键发，其他 commitText。主线程调用。 */
+    private fun deliverDirectFieldLiteral(literal: String): Boolean {
         if (service.editorInputPolicy.field.kind in keyEventFieldKinds) {
             // PIN views in secure apps (e.g. Samsung Secure Folder, bank SDKs) ignore commitText and
             // only handle key events. sendKeyChar sends digits as KEYCODE_0..9, as stock IMEs do,
             // and still commits any other character as text.
-            if (service.currentInputConnection == null) return@withEditor false
+            if (service.currentInputConnection == null) return false
             // 数字框的小数点也按键发（KEYCODE_PERIOD）：只认按键的价格框收不到 commitText 的「.」（#92）。
             val numberField = service.editorInputPolicy.field.kind == EditorFieldPolicy.Kind.NUMBER
             literal.forEach { c ->
                 if (numberField && c == '.') service.sendDownUpKeyEvents(KeyEvent.KEYCODE_PERIOD)
                 else service.sendKeyChar(c)
             }
-            return@withEditor true
+            return true
         }
         val committed = service.currentInputConnection?.commitText(literal, 1) == true
         // 邮箱框里打 @ 和后面的字：给对得上的邮箱后缀（默认开）。
         if (committed && service.editorInputPolicy.field.kind == EditorFieldPolicy.Kind.ADDRESS) offerEmailSuffixes()
-        committed
+        return committed
+    }
+
+    /** 数字键盘左栏、数字行上现在的各格（没改过就是默认的 + - * / 和 1-0）。 */
+    private fun sideCellTexts(): List<String> {
+        val prefs = SettingsPreferences.getPrefsPublic(service)
+        return listOf(com.kingzcheung.xime.ui.keyboard.SideSymbolTarget.NUMBER,
+            com.kingzcheung.xime.ui.keyboard.SideSymbolTarget.NUMBER_ROW).flatMap { target ->
+            target.resolve(com.kingzcheung.xime.ui.keyboard.SideSymbolTarget.parse(prefs.getString(target.prefKey, null)))
+        }
+    }
+
+    /**
+     * 直接上屏的框里刚按键发出、还没给短语的数字。手机号、数字框按键发：应用排到后面才改字，紧接着读光标前读到的还是没改的，
+     * 所以等输入框报光标变了（[offerDirectFieldDigitPhrases]）再读。只在主线程读写。
+     */
+    private var directDigitOfferPending = false
+
+    /** 手机号、数字、邮箱框（直接上屏、不是密码框）：打数字给「我的短语」和记下的常用号码，两个开关有一个开着才给。 */
+    private fun directFieldOffersPhrases(): Boolean =
+        DirectFieldPhrases.offersIn(service.editorInputPolicy.field.kind) && !service.isSecretEditor() &&
+            !service.hasHardwareKeyboard && (DigitPhrases.isEnabled(service) || NumberHistory.isEnabled(service))
+
+    /**
+     * 登录页这类强制数字、强制英文的框（群友 suoyine 11-28：手机号框打 1 不出设好的短语，普通聊天框可以）：
+     * 刚打的数字进了框、框报光标变了以后，光标前那串数字对得上「我的短语」编码或记下的常用号码时放到候选栏，
+     * 只给这个框收得下的（手机号框不给中文短语）。点了才换，不点和以前一样。这里不记号码（这类框以前就不记）。
+     * 在 onUpdateSelection 末尾调用（主线程）；只用已经读进内存的短语表和号码，不碰文件。
+     */
+    internal fun offerDirectFieldDigitPhrases() {
+        if (!directDigitOfferPending) return
+        directDigitOfferPending = false
+        if (!usesDirectFieldInput || !directFieldOffersPhrases()) return
+        val phrases = if (DigitPhrases.isEnabled(service)) DigitPhrases.cachedPhrases() else emptyList()
+        val numbers = if (NumberHistory.isEnabled(service)) NumberHistory.loaded() else null
+        if (phrases.isEmpty() && numbers == null) return
+        val state = service.candidateState.value
+        if (state.isComposing || state.inputText.isNotEmpty() || EmailSuffixes.isSuggestionList(state.associationCandidates)) return
+        val ic = service.currentInputConnection ?: return
+        if (runCatching { !ic.getSelectedText(0).isNullOrEmpty() }.getOrDefault(true)) return
+        val before = runCatching { ic.getTextBeforeCursor(DigitPhrases.CONTEXT_LENGTH, 0)?.toString() }.getOrNull() ?: return
+        // 邮箱 @ 后面打的数字（abc@1 → 163.com）归邮箱后缀管。
+        if (EmailSuffixes.typedDomain(before) != null) return
+        val typed = DigitPhrases.typedDigits(before) ?: return
+        val field = service.editorInputPolicy.field
+        val words = DirectFieldPhrases.accepted(digitWords(typed, phrases, numbers), field::typedLiteral)
+        if (words.isEmpty()) return
+        service.predictionManager.invalidatePendingPredictions()
+        // 联想上下文对上光标前的文字：下一次光标更新才不会当成上下文变了，把短语清掉。
+        service.predictionManager.replaceCommittedText(before)
+        service.candidateState.value = state.copy(associationCandidates = words, digitPhrases = words,
+            digitPhraseText = typed, pendingEnglishText = "", isShowingRecentClipboard = false)
+    }
+
+    /**
+     * 手机号、数字、邮箱框里点候选栏上打数字给的短语：光标前还是那串数字时换成它（按框过滤过的样子）。
+     * 按键发的框先发退格删掉那几位再按键发短语，其他框直接替换。主线程调用。
+     */
+    private fun selectDirectFieldDigitPhrase(state: CandidateState, index: Int): Boolean {
+        val word = state.associationCandidates.getOrNull(index) ?: return false
+        val ic = service.currentInputConnection ?: return false
+        val before = runCatching { ic.getTextBeforeCursor(DigitPhrases.CONTEXT_LENGTH, 0)?.toString() }.getOrNull()
+        service.predictionManager.invalidatePendingPredictions()
+        service.candidateState.value = CandidateState()
+        directDigitOfferPending = false
+        val literal = service.editorInputPolicy.field.typedLiteral(
+            com.kingzcheung.xime.settings.PhraseLineBreaks.typed(word))
+        val typed = state.digitPhraseText
+        if (literal.isEmpty() || typed.isEmpty() || DigitPhrases.typedDigits(before) != typed) return false
+        if (runCatching { !ic.getSelectedText(0).isNullOrEmpty() }.getOrDefault(true)) return false
+        if (service.editorInputPolicy.field.kind !in keyEventFieldKinds) return service.replaceBeforeCursor(typed, literal)
+        repeat(typed.length) { service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) }
+        return deliverDirectFieldLiteral(literal)
     }
 
     /**
@@ -293,6 +389,22 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
     /** 跟着光标前正在打的那串数字，打完才记（见 [NumberHistory]）。主线程用。 */
     private val numberRun = NumberRunTracker()
 
+    /**
+     * 退格前：光标前还是正在打的那串数字时丢掉（在改它），已经打完、接着打了别的时把它记下（见 [NumberRunTracker.onDelete]）。
+     * 没有跟着的数字时不读输入框，退格不多一次读取。主线程调用。
+     */
+    private fun finishNumberRunBeforeDelete() {
+        if (!numberRun.pending) return
+        val before = runCatching {
+            service.currentInputConnection?.getTextBeforeCursor(DigitPhrases.CONTEXT_LENGTH, 0)?.toString()
+        }.getOrNull()
+        val finished = numberRun.onDelete(before) ?: return
+        // 跟着数字时已经读过记下的号码（loaded 不为 null），这里不碰文件；文件在后台写。
+        if (!NumberHistory.isEnabled(service) || NumberHistory.loaded() == null ||
+            com.kingzcheung.xime.settings.IncognitoState.active) return
+        NumberHistory.record(service, finished)
+    }
+
     /** 打数字给的那一组：先是「我的短语」，再是记下的常用数字。 */
     private fun digitWords(typed: String, phrases: List<com.kingzcheung.xime.settings.DictEntry>, numbers: NumberMemory?): List<String> {
         val code = DigitPhrases.code(typed)
@@ -300,10 +412,31 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         return (DigitPhrases.matching(code, phrases) + learned).distinct().take(DigitPhrases.LIMIT)
     }
 
-    /** 光标前读一段给打数字出短语用；有选区、密码框、键盘里的面板输入框、实体键盘、终端、打着字或在算式里时返回 null。主线程调用。 */
-    private fun digitPhraseContext(): String? {
+    /**
+     * 光标前打的那串和给它的一组：光标前是带横杠的号码（090-1234）、对得上记下的号码时按整串给（点了换掉整串），
+     * 不然和以前一样按最后那串数字给。对不上时返回 null。
+     */
+    private fun digitWordsFor(before: String?, phrases: List<com.kingzcheung.xime.settings.DictEntry>,
+                              numbers: NumberMemory?): Pair<String, List<String>>? {
+        NumberRunTracker.hyphenRun(before)?.let { run ->
+            val learned = numbers?.suggestions(NumberRunTracker.code(run)).orEmpty()
+            if (learned.isNotEmpty()) return run to learned.take(DigitPhrases.LIMIT)
+        }
+        val typed = DigitPhrases.typedDigits(before) ?: return null
+        return digitWords(typed, phrases, numbers).takeIf { it.isNotEmpty() }?.let { typed to it }
+    }
+
+    /** 光标前那串还是给候选时那一串（整串，不只是结尾对得上：11 不能换掉 1 的短语；带横杠的连横杠）。 */
+    private fun digitRunStillTyped(before: String?, typed: String): Boolean =
+        DigitPhrases.typedDigits(before) == typed || NumberRunTracker.hyphenRun(before) == typed
+
+    /**
+     * 光标前读一段给打数字出短语用；有选区、密码框、键盘里的面板输入框、实体键盘、终端、打着字或在算式里时返回 null。
+     * [inCalculation] 为 true 时算式里也读（只用来跟带横杠的号码，不给短语）。主线程调用。
+     */
+    private fun digitPhraseContext(inCalculation: Boolean = false): String? {
         if (service.uiState.value.inputTarget.isInternal || service.isSecretEditor() || service.hasHardwareKeyboard) return null
-        if (!service.supportsEnglishCandidateReplace() || service.calculatorEngine.isActive()) return null
+        if (!service.supportsEnglishCandidateReplace() || (!inCalculation && service.calculatorEngine.isActive())) return null
         val state = service.candidateState.value
         if (state.isComposing || state.inputText.isNotEmpty() || state.pendingEnglishText.isNotEmpty() ||
             service.t9PartialSegments.isNotEmpty()) return null
@@ -316,22 +449,25 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
 
     /** 返回上一串已经打完、该记下的常用数字（没开「联想常用数字」或没有时为 null）。 */
     private fun showDigitPhrases(phrases: List<com.kingzcheung.xime.settings.DictEntry>, numbers: NumberMemory?): String? {
-        val before = digitPhraseContext()
-        // 算式里的数字、无痕时打的数字不记；这一串也丢掉，不接着算。
+        // 数字键盘打到横杠后计算器会把 090-1 当成减法：这时候选栏给计算结果，但带横杠的号码照样跟着，打完按号码记。
+        val calculating = service.calculatorEngine.isActive()
+        val before = digitPhraseContext(inCalculation = numbers != null)
+        // 算式里的数字（不是带横杠的号码）、无痕时打的数字不记；这一串也丢掉，不接着算。
         val finished = when {
             numbers == null -> null
-            service.calculatorEngine.isActive() || com.kingzcheung.xime.settings.IncognitoState.active -> { numberRun.reset(); null }
+            com.kingzcheung.xime.settings.IncognitoState.active ||
+                calculating && NumberRunTracker.hyphenRun(before) == null -> { numberRun.reset(); null }
             else -> numberRun.onDigit(before)
         }
-        val typed = before?.let(DigitPhrases::typedDigits)
-        val words = typed?.let { digitWords(it, phrases, numbers) }.orEmpty()
-        if (before == null || typed == null || words.isEmpty()) {
+        val shown = if (calculating) null else digitWordsFor(before, phrases, numbers)
+        if (before == null || shown == null) {
             // 接着打的数字对不上了：收起上一位给的那一组，别留着换错数字。
             if (service.candidateState.value.isDigitPhraseList) service.candidateState.value = service.candidateState.value.copy(
                 associationCandidates = emptyList(), digitPhrases = emptyList(), digitPhraseText = "")
             return finished
         }
         service.predictionManager.invalidatePendingPredictions()
+        val (typed, words) = shown
         // 联想上下文对上光标前的文字：光标更新时才不会当成上下文变了，把短语清掉。
         service.predictionManager.replaceCommittedText(before)
         service.candidateState.value = service.candidateState.value.copy(associationCandidates = words,
@@ -341,13 +477,13 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
 
     /** 退格删掉一位后按剩下的数字重新给短语（[remaining] 是删后光标前的文字）；对不上就收起这一组。主线程调用。 */
     private fun refreshDigitPhrasesAfterDelete(remaining: String) {
-        val typed = DigitPhrases.typedDigits(remaining)
         val numbers = if (NumberHistory.isEnabled(service)) NumberHistory.loaded() else null
         val phrases = if (DigitPhrases.isEnabled(service)) DigitPhrases.cachedPhrases() else emptyList()
-        val words = typed?.let { digitWords(it, phrases, numbers) }.orEmpty()
+        val shown = digitWordsFor(remaining, phrases, numbers)
+        val words = shown?.second.orEmpty()
         service.predictionManager.replaceCommittedText(remaining)
         service.candidateState.value = service.candidateState.value.copy(associationCandidates = words,
-            digitPhrases = words, digitPhraseText = if (words.isEmpty()) "" else typed.orEmpty())
+            digitPhrases = words, digitPhraseText = shown?.first.orEmpty())
     }
 
     /** 点候选栏上打数字给的短语：把光标前那串数字换成它；光标前已经不是那串数字就什么都不做（不追加整条短语）。主线程调用。 */
@@ -359,7 +495,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         val before = runCatching {
             service.currentInputConnection?.getTextBeforeCursor(DigitPhrases.CONTEXT_LENGTH, 0)?.toString()
         }.getOrNull()
-        val replaced = DigitPhrases.typedDigits(before) == state.digitPhraseText &&
+        val replaced = digitRunStillTyped(before, state.digitPhraseText) &&
             service.replaceBeforeCursor(state.digitPhraseText, com.kingzcheung.xime.settings.PhraseLineBreaks.typed(word))
         service.candidateState.value = service.candidateState.value.copy(associationCandidates = emptyList(),
             digitPhrases = emptyList(), digitPhraseText = "")
@@ -675,26 +811,38 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
      * 只管英文（直接上屏的英文、中文键盘切的英文），别的拉丁语言没有双词表；密码、网址邮箱框、面板里的输入框不出。
      * 查表在后台；查完光标前已不是「词 + 空格」、已经在打别的或候选栏有别的东西时不出。
      */
-    private fun requestEnglishNextWords(word: String) {
-        if (!EnglishNextWords.isEnabled(service) || service.isSecretEditor()) return
+    private fun canSuggestEnglishNextWord(afterPick: Boolean = false): Boolean {
+        if (!EnglishNextWords.isEnabled(service)) return false
         val ui = service.uiState.value
         val english = ui.isAsciiMode || ui.inputProfile.typesLettersDirectly &&
             ui.inputProfile.language == com.kingzcheung.xime.settings.InputLanguage.ENGLISH
-        if (!english || ui.inputTarget.isInternal || service.editorInputPolicy.field.scoped) return
-        if (EnglishNextWords.key(word) == null) return
-        val session = ui.inputSessionId
+        return SelectedEnglishCompletion.allowed(english, service.isSecretEditor(), ui.inputTarget.isInternal,
+            service.editorInputPolicy.field.scoped, afterPick && com.kingzcheung.xime.settings.IncognitoState.active)
+    }
+
+    internal val selectedEnglishCompletion = SelectedEnglishCompletion()
+
+    private fun requestEnglishNextWords(word: String, pick: SelectedEnglishCompletion.Pick? = null) {
+        if (!canSuggestEnglishNextWord(afterPick = pick != null) || EnglishNextWords.key(word) == null) return
+        val session = service.uiState.value.inputSessionId
+        if (pick != null && pick.session != session) return
         val context = runCatching { captureInputContext() }.getOrNull() ?: return
         service.serviceScope.launch(context) {
             val words = withContext(Dispatchers.IO) {
-                runCatching { EnglishNextWords.predict(service, word) }.getOrDefault(emptyList())
+                runCatching {
+                    if (pick?.isShortcut { code -> EnglishPhrases.matching(code, EnglishPhrases.phrases(service)) } == true) emptyList()
+                    else EnglishNextWords.predict(service, word)
+                }.getOrDefault(emptyList())
             }
             if (words.isEmpty()) return@launch
             withEditor {
                 val current = service.candidateState.value
                 if (service.uiState.value.inputSessionId != session || current.pendingEnglishText.isNotEmpty() ||
                     current.isComposing || current.associationCandidates.isNotEmpty() || current.isShowingRecentClipboard) return@withEditor
+                if (pick != null && (!selectedEnglishCompletion.isCurrent(pick) || !canSuggestEnglishNextWord(afterPick = true))) return@withEditor
                 val before = runCatching { service.currentInputConnection?.getTextBeforeCursor(word.length + 1, 0)?.toString() }.getOrNull()
                 if (before != "$word ") return@withEditor
+                if (pick != null && !pick.matchesSpace(session, SelectedEnglishCompletion.caret(service.currentInputConnection), before)) return@withEditor
                 englishNextWordList = words
                 service.candidateState.value = current.copy(associationCandidates = words)
             }
@@ -703,15 +851,27 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
 
     /**
      * 打单词时的撇号（Shift 键分词、逗号键分词、角标、长按都走这里）：光标前是正在打的词时，' 像字母一样上屏并接进这个词，
-     * 补全接着按 what'、l'e 找（what's、l'eau）。没在打词、或不是用撇号的语言时返回 false，照旧当标点。
+     * 补全接着按 what'、l'e 找（what's、l'eau）。英文短语编码所需的数字也接进当前词，其他数字照常上屏。
      */
-    internal suspend fun commitWordApostrophe(mark: String = WORD_APOSTROPHE): Boolean {
+    internal suspend fun commitWordContinuation(mark: String): Boolean {
         val next = withEditor {
             val state = service.uiState.value
             if (!state.isAsciiMode && !state.inputProfile.typesLettersDirectly) return@withEditor null
             val language = if (state.isAsciiMode) com.kingzcheung.xime.settings.InputLanguage.ENGLISH else state.inputProfile.language
             val current = service.candidateState.value
-            if (!markJoinsWord(mark, language, current.pendingEnglishText)) return@withEditor null
+            if (mark.length == 1 && mark[0] in '0'..'9') {
+                if (language != com.kingzcheung.xime.settings.InputLanguage.ENGLISH || current.pendingEnglishText.isEmpty() ||
+                    !current.englishReplaceSupported || service.isSecretEditor() || service.editorInputPolicy.field.scoped ||
+                    !EnglishPhrases.isEnabled(service) || EmailSuffixes.isSuggestionList(current.associationCandidates)) return@withEditor null
+                val code = current.pendingEnglishText + mark
+                val extendsPhrase = withContext(Dispatchers.IO) { EnglishPhrases.hasPrefix(code, EnglishPhrases.phrases(service)) }
+                InputCommandOwner.requireOwner().requireCurrent(service.inputReadiness, service.uiState.value.inputSessionId)
+                if (!extendsPhrase || service.candidateState.value.pendingEnglishText != current.pendingEnglishText) return@withEditor null
+                val before = runCatching {
+                    service.currentInputConnection?.getTextBeforeCursor(current.pendingEnglishText.length, 0)?.toString()
+                }.getOrNull()
+                if (before != current.pendingEnglishText) return@withEditor null
+            } else if (!markJoinsWord(mark, language, current.pendingEnglishText)) return@withEditor null
             service.predictionManager.invalidatePendingPredictions()
             val committed = commitEnglishLetter(current, mark, false, service::supportsEnglishCandidateReplace,
                 completionOn = SettingsPreferences.isSmartPredictionEnabled(service)) {
@@ -1249,6 +1409,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         // 空串会越界崩溃（2026-09-14 真机实证：滑动手势 commit 值为空时触发）。
         if (key.isEmpty()) return
         val admission = service.inputReadiness.ticket() ?: return
+        val manualSpacePick = selectedEnglishCompletion.take(key, hardwareEvent != null)
         // Capture what Space meant at touch time; a later Next tap must not change this queued commit.
         val spaceSnapshot = service.candidateState.value.takeIf {
             hardwareEvent == null && key == "space" &&
@@ -1549,7 +1710,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 it.isAsciiMode || it.inputProfile.typesLettersDirectly
             }
             // 打单词时的撇号（what's、l'eau）、马来语叠词的连字符（kanak-kanak）接进这个词；没在打词时照旧走下面的标点。
-            if (english && (key == WORD_APOSTROPHE || key == WORD_HYPHEN) && hardwareEvent == null && commitWordApostrophe(key)) return@command
+            if (english && hardwareEvent == null && (key == WORD_APOSTROPHE || key == WORD_HYPHEN || key.length == 1 && key[0] in '0'..'9') &&
+                commitWordContinuation(key)) return@command
             // 西班牙、德、法、俄语键盘上 ñ、ä、é、й 这些也是字母：同样逐字上屏、参与补全。
             val letterLanguage = service.uiState.value.let {
                 if (it.isAsciiMode) null else com.kingzcheung.xime.settings.LetterLanguage.of(it.inputProfile.language)
@@ -2010,6 +2172,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     } else {
                         withEditor {
                             service.commitText(service.textCommit.keyboardLiteral(" "))
+                            if (manualSpacePick != null && selectedEnglishCompletion.onSpaceCommitted(manualSpacePick))
+                                requestEnglishNextWords(manualSpacePick.word, manualSpacePick)
                         }
                     }
                 }
@@ -2667,7 +2831,11 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
 
     /** Main-thread commit shared by touch and physical keys; rejection retains the selection. */
     internal fun selectAssociation(index: Int): Boolean {
-        if (usesDirectFieldInput) return selectDirectFieldEmailSuffix(index)
+        selectedEnglishCompletion.clear()
+        if (usesDirectFieldInput) {
+            val shown = service.candidateState.value
+            return if (shown.isDigitPhraseList) selectDirectFieldDigitPhrase(shown, index) else selectDirectFieldEmailSuffix(index)
+        }
         val state = service.candidateState.value
         if (index > 0 && state.pendingEnglishText.isNotEmpty() && englishCompletionPending == state.pendingEnglishText) return false
         if (state.isDigitPhraseList) return selectDigitPhrase(state, index)
@@ -2684,6 +2852,11 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         val autoSpace = (state.pendingEnglishText.isNotEmpty() || nextWordPick) && !emailSuffix &&
             service.uiState.value.let { (it.isAsciiMode || it.inputProfile.typesLettersDirectly) && !it.inputTarget.isInternal } &&
             SettingsPreferences.getPrefsPublic(service).getBoolean(EnglishAutoSpace.PREF_KEY, false)
+        val picked = associationWordAt(state, index)
+        val prefix = state.pendingEnglishText
+        val caret = if (!autoSpace && !nextWordPick && prefix.isNotEmpty() && picked != null &&
+            picked != prefix && picked.startsWith(prefix, ignoreCase = true) && canSuggestEnglishNextWord(afterPick = true))
+            SelectedEnglishCompletion.caret(service.currentInputConnection) else null
         val accepted = commitAssociationSelection(state, index,
             commit = { text ->
                 service.commitTextAndPredict(if (nextWordPick && autoSpace) "$text " else text, isPaste = false,
@@ -2698,7 +2871,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         if (!accepted) return false
         associationWordAt(state, index)?.let(com.kingzcheung.xime.stats.TypingStats::onAssociationPicked)
         if (autoSpace) associationWordAt(state, index)?.let(englishAutoSpace::arm)
-        val picked = associationWordAt(state, index)
+        if (caret != null && picked != null) selectedEnglishCompletion.arm(prefix, picked,
+            service.uiState.value.inputSessionId, caret, EnglishPhrases.isEnabled(service))
         // 英文下一词没自动加空格：选的词当作刚打的词，接着打字母是在改它，按空格再出下一批。
         val pending = if (nextWordPick && !autoSpace && picked != null && EnglishNextWords.key(picked) != null) picked else ""
         service.candidateState.value = service.candidateState.value.copy(
@@ -2806,6 +2980,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             withEditor {
                 service.predictionManager.invalidatePendingPredictions()
                 service.candidateState.value = CandidateState()
+                directDigitOfferPending = false
                 service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             }
             return
@@ -2865,8 +3040,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             withEditor {
                 if (owner != service.uiState.value.inputSessionId) return@withEditor
                 val digitsBefore = if (candState.isDigitPhraseList) digitPhraseContext() else null
-                // 删过的那串数字不按打的记（接着打时从输入框里重新读整串）。
-                numberRun.reset()
+                // 正在改的那串数字不按打的记（接着打时从输入框里重新读整串）；早就打完的那串这时记下。
+                finishNumberRunBeforeDelete()
                 service.sendDeleteKey()
                 // 打数字给的短语：按删后剩下的数字重新给。
                 if (digitsBefore != null) refreshDigitPhrasesAfterDelete(digitsBefore.dropLastCharacter())
@@ -2975,7 +3150,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     val word = rejectedCommitBefore(clearing = false)
                     deletedBefore = characterAboutToBeDeleted()
                     if (candState.isDigitPhraseList) digitsBefore = digitPhraseContext()
-                    numberRun.reset()
+                    finishNumberRunBeforeDelete()
                     service.sendDeleteKey()
                     word
                 }
@@ -3206,15 +3381,9 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         pending.deliver(
             submit = { text -> withEditor {
                 if (pending.isPrivate) return@withEditor service.submitPrivateText(text, pending.caret)
-                val previousText = service.predictionManager.lastCommittedText
-                val outcome = service.submitText(text, pending.caret)
-                if (outcome.accepted) {
-                    if (pending.learnSelection && previousText.isNotEmpty() && service.isChineseMode &&
-                        SettingsPreferences.isSmartPredictionEnabled(service) && AssociationManager.isInitialized()) {
-                        service.predictionManager.recordInputPair(previousText.last().toString(), text)
-                    }
-                }
-                outcome
+                // 选中的联想词和前文怎么接，submitText 学这次上屏时已经连着上文一起记了（PredictionManager.recordInput），
+                // 不再另记一遍「上文最后一个字＋联想词」（以前这样记，同一次上屏里的字被算两次）。
+                service.submitText(text, pending.caret)
             } },
             rejected = { withEditor {
                 pendingCandidateCommit = it

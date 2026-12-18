@@ -115,6 +115,8 @@ internal fun CustomLayoutManager(themeId: String, dark: Boolean, createNew: Bool
     var deleteId by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
     var symbols by rememberSaveable { mutableStateOf(editSymbols) }
+    // 首次读取期间旋转也要继续新建。恢复已有草稿时，不能再用空白布局覆盖它。
+    var pendingCreate by rememberSaveable { mutableStateOf(createNew) }
     if (symbols) {
         com.kingzcheung.xime.ui.settings.QwertySymbolEditor(
             onBack = { if (editSymbols) close() else symbols = false }, initialTarget = symbolTarget)
@@ -135,7 +137,12 @@ internal fun CustomLayoutManager(themeId: String, dark: Boolean, createNew: Bool
     BackHandler { back() }
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { CustomKeyboardLayouts.load(context) } }
-            .onSuccess { layouts = it; if (createNew) edit(CustomKeyboardLayout.fresh()) }.onFailure { message = "无法读取布局：${it.message}" }
+            .onSuccess {
+                layouts = it
+                if (pendingCreate && id == null) edit(CustomKeyboardLayout.fresh())
+                pendingCreate = false
+            }
+            .onFailure { message = "无法读取布局：${it.message}" }
     }
     DisposableEffect(context) {
         val prefs = SettingsPreferences.getPrefsPublic(context)
@@ -330,7 +337,7 @@ private fun CustomLayoutGrid(layout: CustomKeyboardLayout, selected: String?, en
                         val x = (slot + 3.dp) * column
                         column += widths[index]
                         LayoutKeyPlacement(key, x, 64.dp * rowIndex,
-                            slot * widths[index] + 3.dp * (key.length - 1))
+                            ((slot + 3.dp) * widths[index] - 3.dp).coerceAtLeast(1.dp))
                     }
                 }
                 positions.forEach { placement ->
@@ -368,8 +375,17 @@ private fun CustomLayoutGrid(layout: CustomKeyboardLayout, selected: String?, en
                                             target = bounds.entries.firstOrNull { it.key != letter && it.key in layout.rows.flatten() && it.value.contains(pointer) }?.key })
                                 }) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text(com.kingzcheung.xime.ui.keyboard.customLayoutLabel(layout, if (letter == CustomKeyboardLayout.EMPTY_SLOT) "空位" else letter.uppercase(), colors.first, accent, keyForeground),
-                                    fontSize = if (letter.length == 1) 19.sp else 17.sp, modifier = Modifier.padding(2.dp), maxLines = 1)
+                                val label = if (letter == CustomKeyboardLayout.EMPTY_SLOT) "空位" else letter.uppercase()
+                                // 单字符被裁也不会换行，直接按键帽内宽设字号；双字符按排版结果缩小。
+                                val fontSize = if (label.length == 1) with(density) {
+                                    (placement.width - 3.dp).toSp().value.coerceIn(3f, 19f).sp
+                                } else 17.sp
+                                androidx.compose.foundation.text.BasicText(
+                                    com.kingzcheung.xime.ui.keyboard.customLayoutLabel(layout, label, colors.first, accent, keyForeground),
+                                    style = LocalTextStyle.current.copy(color = colors.second, fontSize = fontSize),
+                                    autoSize = if (label.length == 1) null else androidx.compose.foundation.text.TextAutoSize.StepBased(
+                                        minFontSize = 3.sp, maxFontSize = 17.sp, stepSize = 1.sp),
+                                    modifier = Modifier.padding(horizontal = 1.dp), maxLines = 1)
                             }
                         }
                     }
@@ -384,8 +400,11 @@ private fun CustomLayoutGrid(layout: CustomKeyboardLayout, selected: String?, en
 private fun encodeWidths(widths: Map<String, Float>): String =
     widths.entries.joinToString(";") { "${it.key}=${it.value}" }
 
+// 旧草稿中「;=1.5」的分号是键名，只有后面不跟等号的分号才分隔条目。
+private val widthEntrySeparator = Regex(";(?!=)")
+
 private fun decodeWidths(text: String): Map<String, Float> = buildMap {
-    text.split(';').forEach { entry ->
+    text.split(widthEntrySeparator).forEach { entry ->
         val at = entry.indexOf('=')
         if (at <= 0) return@forEach
         entry.substring(at + 1).toFloatOrNull()?.let { put(entry.substring(0, at), it) }

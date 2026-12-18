@@ -11,7 +11,7 @@
   （speller/algebra）把每个读音算成精确字母编码，合并键（大写，AU = as 键 + ui 键）逐位换成键上的字母再查，
   对得上几个读音就补几个读音的字（AU 补 ai、si、su，带读音注释）；侧滑选定的字母（小写）只对自己。
   简拼、模糊音、纠错和手动分词的规则不算：只在打满一个完整读音时补。
-  不进主词库：九键回放里整表导入让每键查词量翻了一倍多。开关关着时不读文件、不做任何事。
+  不进主词库：九键回放里整表导入让每键查词量翻了一倍多。可选表仅在打开对应开关时加载，规范读音补充表常开。
   学习（11-24，他：默认放后面靠降权重，选多了照样按学习往前调，不许用规则把它们排除在学习之外）：这里给的候选只是
   默认的低权重（排在主词库同音字后面）；选中后按读音记进这个方案的用户词库，和别的词一样，主翻译器从用户词库按学习
   权重给出它（选得多就往前，长按删除忘掉记录、固定照常）。原来的做法是另记一个小文件、按次数给固定分（1 次 2.2005、
@@ -26,12 +26,13 @@
 --]]
 -- 排在同音字后面的先后：中文生僻字、日文汉字、韩文汉字、粤语字（选过的字从用户词库按学习权重出，不在这里排）。
 local LISTS = {
+  { always = true, mark = "", readings = "/cyime_standard_readings.txt" },
   { option = "cyime_rare_chars", file = "/cyime_rare.txt", mark = "", readings = "/cyime_rare_readings.txt" },
   { option = "cyime_japanese_kanji", file = "/cyime_japanese.txt", mark = "日" },
   { option = "cyime_korean_hanja", file = "/cyime_korean.txt", mark = "韩" },
   { option = "cyime_cantonese_chars", file = "/cyime_cantonese.txt", mark = "粤" },
 }
-local CANTONESE = LISTS[4]
+local CANTONESE = LISTS[5]
 
 -- 粤语常用字（GitHub #72）：开着粤语字时默认权重排在主词库所有同音字之后、生僻字之前（11-20 起跟「粤语字」开关）。
 -- 冇 在主词库里读 mao，这里补上粤语读音 mou。只在粤语字开着时出现；选过以后从用户词库按学习权重出。
@@ -141,12 +142,13 @@ end
 
 -- 上屏时选中的生僻字候选按读音各记一次（组词时先选常用字再选生僻字也算）。主词库的词由主翻译器自己记。
 local function remember_commit(env, ctx)
-  if ctx:get_option("_cyime_incognito") or not env.rare_readings then return end
+  if ctx:get_option("_cyime_incognito") then return end
   local picks = {}
   for _, seg in ipairs(ctx.composition:toSegmentation():get_segments()) do
     local cand = seg:get_selected_candidate()
     local genuine = cand and cand:get_genuine()
-    local reading = genuine and genuine.type == "rare" and env.rare_readings[genuine.text]
+    local reading = genuine and (genuine.type == "cyime_standard" and genuine.comment or
+      genuine.type == "rare" and env.rare_readings and env.rare_readings[genuine.text])
     if reading then picks[#picks + 1] = { genuine.text, reading, 1 } end
   end
   learn(env, picks)
@@ -196,7 +198,7 @@ local function load_chars(list)
     rows[#rows + 1] = text .. "\t" .. code .. "\n"
   end
   if list.readings then read_rows(list.readings, function(text, code) add(text, code, false) end) end
-  read_rows(list.file, function(text, code) add(text, code, true) end)
+  if list.file then read_rows(list.file, function(text, code) add(text, code, true) end) end
   for code, same in pairs(by_code) do chars[code] = table.concat(same) end
   for code, same in pairs(by_word) do words[code] = table.concat(same) end
   for keys, rows in pairs(by_keys) do digits[keys] = table.concat(rows) end
@@ -208,7 +210,7 @@ end
 local function lists_on(ctx)
   local on = {}
   for _, list in ipairs(LISTS) do
-    if ctx:get_option(list.option) then load_chars(list); on[#on + 1] = list end
+    if list.always or ctx:get_option(list.option) then load_chars(list); on[#on + 1] = list end
   end
   return on
 end
@@ -428,4 +430,55 @@ local function fini(env)
   if env.rare_commit then env.rare_commit:disconnect() end
 end
 
-return { init = init, func = translator, fini = fini }
+
+-- 全拼的单字母补全会提前结束，九键与全拼也可能先给同字的另一个读音。
+-- 仅处理当前整段的规范补充读音。已有的字保留原位，排完可见候选才给遗漏的字。
+local function standard_tags(seg, env)
+  if not seg:has_tag("abc") then return false end
+  local input = env.engine.context.input
+  if input == "" or seg.start ~= 0 or seg._end ~= #input then return false end
+  local standard = LISTS[1]
+  load_chars(standard)
+  return standard.chars[input] ~= nil or standard.digits[input] ~= nil
+end
+
+-- 自定义短语、固定词、符号候选保留原来的选词行为。字典只依旧读音给出的字按本次精确读音学习。
+local standard_types = { rare = true, phrase = true, user_phrase = true, completion = true, sentence = true, table = true }
+
+local function standard_filter(translation, env)
+  local input = env.engine.context.input
+  local standard = LISTS[1]
+  local reading, order = {}, {}
+  local function include(text, code)
+    if reading[text] then return end
+    reading[text] = code
+    order[#order + 1] = text
+  end
+  for text in (standard.chars[input] or ""):gmatch(utf8.charpattern) do include(text, input) end
+  for text, code in (standard.digits[input] or ""):gmatch("([^\t]+)\t(%l+)\n") do include(text, code) end
+  local emitted = {}
+  for cand in translation:iter() do
+    local text = cand.text
+    if reading[text] and cand.start == 0 and cand._end == #input then
+      if not emitted[text] then
+        emitted[text] = true
+        local kind = cand:get_genuine().type
+        if standard_types[kind] then
+          local exact = Candidate("cyime_standard", 0, #input, text, reading[text])
+          exact.quality = cand.quality
+          yield(exact)
+        else
+          yield(cand)
+        end
+      end
+    else
+      yield(cand)
+    end
+  end
+  for _, text in ipairs(order) do
+    if not emitted[text] then yield(Candidate("cyime_standard", 0, #input, text, reading[text])) end
+  end
+end
+
+
+return { init = init, func = translator, fini = fini, standard = { func = standard_filter, tags_match = standard_tags } }

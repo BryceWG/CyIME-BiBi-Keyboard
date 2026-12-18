@@ -150,9 +150,10 @@ internal class ImeTextCommit(private val service: XimeInputMethodService) {
         service.clipboardManager.markConsumed(source)
         if (com.kingzcheung.xime.ui.menubar.clipboardMovesPastedToTop(service)) service.clipboardManager.moveToTop(source)
         if (com.kingzcheung.xime.clipboard.clipboardPasteMode(source, service.clipboardManager.quickSendItems.value +
-                service.clipboardManager.clipboardItems.value.filter { it.sensitive }) ==
+                service.clipboardManager.clipboardItems.value.filter { it.sensitive || it.grouped }) ==
             com.kingzcheung.xime.clipboard.ClipboardPasteMode.PRIVATE) {
-            // 固定内容多是账号、密码等个人信息，记下的密码更是：照常上屏，但不发给插件提交事件，也不进联想上下文。
+            // 固定内容多是账号、密码等个人信息，记下的密码更是；分组里的和固定的一样是收藏（用户 12-01：不让别的东西读到）：
+            // 照常上屏，但不发给插件提交事件，也不进联想上下文和学习。
             service.dismissPredictionsForPaste()
             service.commitTextSilently(text, isPaste = true, isSensitive = true)
             return
@@ -238,7 +239,8 @@ internal class ImeTextCommit(private val service: XimeInputMethodService) {
         val submit: suspend () -> Unit = literal@ {
             if (owner != service.uiState.value.inputSessionId) return@literal
             if (service.keyRouter.usesDirectFieldInput) {
-                service.keyRouter.commitDirectFieldLiteral(literal)
+                // 角标、长按打的数字在手机号、数字、邮箱框里同样给短语。
+                if (hardware) service.keyRouter.commitDirectFieldLiteral(literal) else service.keyRouter.commitDirectFieldTyped(literal)
                 return@literal
             }
             // 候选栏上是邮箱后缀（刚打了 @）：接着打的点、数字是后缀的一部分。中文键盘的句号按半角 . 上屏，不补空格。
@@ -248,8 +250,8 @@ internal class ImeTextCommit(private val service: XimeInputMethodService) {
             if (service.keyRouter.englishAutoSpace.isArmed && service.keyRouter.consumeEnglishAutoSpace(literal)) return@literal
             // 角标、长按、标点键打的撇号：正在打英文（西、德、法、意、马来）词时接进这个词（what's、l'eau），补全接着出；
             // 马来语的连字符同样接进词里（kanak-kanak）。
-            if (!hardware && !emailDomain && (literal == WORD_APOSTROPHE || literal == WORD_HYPHEN) &&
-                service.keyRouter.commitWordApostrophe(literal)) return@literal
+            if (!hardware && !emailDomain && (literal == WORD_APOSTROPHE || literal == WORD_HYPHEN || isComposingDigit(literal)) &&
+                service.keyRouter.commitWordContinuation(literal)) return@literal
             // 英文标点后自动加空格（默认关）：只管屏幕键盘，成对符号不在其中。
             if (!hardware && !emailDomain && paired == literal && service.keyRouter.commitEnglishPunctuationSpace(literal)) return@literal
             val engine = service.rimeEngine

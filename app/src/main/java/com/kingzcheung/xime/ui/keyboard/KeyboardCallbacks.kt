@@ -102,6 +102,7 @@ data class KeyboardCallbacks(
     val onClearAssociation: (() -> Unit)? = null,
     val onToggleDarkMode: (() -> Unit)? = null,
     val onClipboard: (() -> Unit)? = null,
+    val onDismissInlineSuggestions: (() -> Unit)? = null,
     val onDismissClipboardPreview: (() -> Unit)? = null,
     val onClipboardSelect: ((String) -> Unit)? = null,
     /** 剪贴板分词面板里选好的几段上屏（text, 原来那条剪贴板）：按粘贴上屏，不算打字。 */

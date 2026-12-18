@@ -38,4 +38,13 @@ class SpaceCursorShiftTest {
         SpaceCursorShift.end()
         assertFalse(SpaceCursorShift.selecting(ShiftMode.HELD))
     }
+
+    @Test fun `keyboard swipe selects only with held shift, not with a lit one-shot shift`() {
+        SpaceCursorShift.begin(oneShotShift = false)
+        assertFalse(SpaceCursorShift.selecting(ShiftMode.SINGLE))
+        assertFalse(SpaceCursorShift.selecting(ShiftMode.OFF))
+        assertTrue(SpaceCursorShift.selecting(ShiftMode.HELD))
+        assertFalse(SpaceCursorShift.selecting(ShiftMode.OFF))
+        assertFalse(SpaceCursorShift.selecting(ShiftMode.CAPS))
+    }
 }

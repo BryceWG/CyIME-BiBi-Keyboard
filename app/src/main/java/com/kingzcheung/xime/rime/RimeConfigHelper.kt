@@ -447,12 +447,12 @@ object RimeConfigHelper {
                 PreparationProgress.enabledDictionaries(File(context.filesDir, "rime"), SchemaManager.getEnabledSchemas(context)))
             try {
             var deployed: Boolean
-            // 只启停了方案：快路只重编方案列表和新开的方案，几秒内完；不行再走下面原来的部署。
+            // 只启停了方案、或只改了留着的方案的补丁：快路只重编方案列表和新开、改了的方案，几秒内完；不行再走下面原来的部署。
             val quick = if (buildExists && damaged.isEmpty()) quickSchemaListChange(context) else null
             val quickStartedAt = android.os.SystemClock.elapsedRealtime()
-            val quickDone = quick != null && engine.deploySchemaListChange(quick.added) &&
-                quick.added.all { missingBuildArtifact(buildDir, it) == null }
-            if (quick != null) FileLogger.w(TAG, "Quick schema list update +${quick.added} -${quick.removed} " +
+            val quickDone = quick != null && engine.deploySchemaListChange(quick.added + quick.changed) &&
+                (quick.added + quick.changed).all { missingBuildArtifact(buildDir, it) == null }
+            if (quick != null) FileLogger.w(TAG, "Quick schema list update +${quick.added} -${quick.removed} ~${quick.changed} " +
                 "${if (quickDone) "done" else "failed, falling back"} in ${android.os.SystemClock.elapsedRealtime() - quickStartedAt} ms")
             // 编译出的方案列表少了启用的方案：librime 按秒级修改时间判断 default.yaml 要不要重编，
             // 列表旧了它可能一直认为不用编（11-15 首道双拼一直「不在部署结果的方案列表里」）。删掉编译出的列表再部署。
@@ -707,8 +707,12 @@ object RimeConfigHelper {
         }
     }
 
-    /** 只启停了方案时：新开的（要编译）和关掉的（只从列表拿掉）。 */
-    internal data class SchemaListChange(val added: List<String>, val removed: List<String>)
+    /**
+     * 只启停了方案、或只改了留着的方案自己的文件时：新开的（要编译）、关掉的（只从列表拿掉）、
+     * 留着但方案文件或补丁变了的（[changed]，同新开的一样只重编它自己）。
+     */
+    internal data class SchemaListChange(val added: List<String>, val removed: List<String>,
+                                         val changed: List<String> = emptyList())
 
     private const val DEPLOYMENT_PARTS = "rime_deployment_parts"
     /** [deploymentParts] 里方案以外的部分（内置资源版本、全部词典、default 里方案列表以外的内容）。 */
@@ -770,26 +774,42 @@ object RimeConfigHelper {
             val newestSource = listOf("$id.schema.yaml", "$id.custom.yaml").maxOf { File(rimeDir, it).lastModified() }
             return output.isFile && output.lastModified() >= newestSource && missingBuildArtifact(build, id) == null
         }
-        return schemaListChange(stored, deploymentParts(context), { id ->
+        val now = deploymentParts(context)
+        // 别的方案用 __include/__patch 引了这个方案的内容（xxx.schema:/…）时，改它要连引它的一起重编：交给原来的部署。
+        val texts = (now.keys - SHARED_PART).associateWith { id ->
+            listOf("$id.schema.yaml", "$id.custom.yaml").joinToString("\n") { File(rimeDir, it).takeIf { f -> f.isFile }?.readText().orEmpty() }
+        }
+        return schemaListChange(stored, now, { id ->
             File(rimeDir, "$id.schema.yaml").takeIf { it.isFile }?.let { schemaDependencies(it.readText()) }.orEmpty()
-        }, ::compiled)
+        }, ::compiled) { id -> texts.any { (other, text) -> other != id && ("$id.schema:" in text || "$id.custom:" in text) } }
+            .also { change ->
+                // 进共享日志：快路没走时是哪部分变了（"" 是词典、default 等共用部分），查「为什么又整个部署」。
+                if (change == null) FileLogger.w(TAG, "Quick path skipped, changed parts: " +
+                    (stored.keys + now.keys).filter { stored[it] != now[it] }.sorted().joinToString { it.ifEmpty { "shared" } })
+            }
     }
 
     /**
-     * 纯判断，可单测：上次部署时的 [before] 和现在的 [now]（[deploymentParts]）只差在开了/关了哪些方案时返回差别。
-     * 共用部分或任何留着的方案变了、新开的方案依赖的方案没编译好（[compiled]），都返回 null（交给原来的部署，它会把依赖一起编）。
+     * 纯判断，可单测：上次部署时的 [before] 和现在的 [now]（[deploymentParts]）只差在开了/关了哪些方案、
+     * 或留着的方案自己的文件（方案文件、补丁）变了时返回差别。
+     * 共用部分（词典、default 的其他设置）变了、新开或改了的方案依赖的方案没编译好（[compiled]）、
+     * 改了的方案被别的方案引用（[referenced]），都返回 null（交给原来的部署，它会把相关的一起编）。
+     * 12-04 平板：开「双拼编码显示全拼」只改了几个双拼方案的补丁，却走原来的部署把每个方案的词典都读一遍，
+     * 卡 17 秒，期间按的键全排队。
      */
     internal fun schemaListChange(before: Map<String, String>, now: Map<String, String>,
-                                  dependenciesOf: (String) -> List<String>, compiled: (String) -> Boolean): SchemaListChange? {
+                                  dependenciesOf: (String) -> List<String>, compiled: (String) -> Boolean,
+                                  referenced: (String) -> Boolean = { false }): SchemaListChange? {
         if (before[SHARED_PART] == null || before[SHARED_PART] != now[SHARED_PART]) return null
         val beforeIds = before.keys - SHARED_PART
         val nowIds = now.keys - SHARED_PART
-        if ((beforeIds intersect nowIds).any { before[it] != now[it] }) return null
+        val changed = (beforeIds intersect nowIds).filter { before[it] != now[it] }.sorted()
         val added = (nowIds - beforeIds).sorted()
         val removed = (beforeIds - nowIds).sorted()
-        if (added.isEmpty() && removed.isEmpty()) return null
-        if (added.any { id -> dependenciesOf(id).any { (it !in beforeIds || it !in nowIds) && !compiled(it) } }) return null
-        return SchemaListChange(added, removed)
+        if (added.isEmpty() && removed.isEmpty() && changed.isEmpty()) return null
+        if (changed.any(referenced)) return null
+        if ((added + changed).any { id -> dependenciesOf(id).any { (it !in beforeIds || it !in nowIds) && !compiled(it) } }) return null
+        return SchemaListChange(added, removed, changed)
     }
 
     /** 纯函数：方案文件 schema 段里的 dependencies（块或 [a, b] 两种写法）。 */
@@ -1184,66 +1204,42 @@ object RimeConfigHelper {
     }
 
     private fun migrateOldStructure(context: Context, rimeDir: File) {
-        val oldSharedDir = File(context.filesDir, "rime/shared")
-        val oldUserDir = File(context.filesDir, "rime/user")
-        
-        if (!oldSharedDir.exists() && !oldUserDir.exists()) return
-        
-        Log.i(TAG, "Migrating old rime directory structure to single rime/ dir...")
-        
-        if (!rimeDir.exists()) rimeDir.mkdirs()
-        
-        // 迁移 user 数据（用户配置、build 产物、userdb）
-        if (oldUserDir.exists()) {
-            oldUserDir.listFiles()?.forEach { file ->
-                val target = File(rimeDir, file.name)
-                if (!target.exists()) {
-                    file.renameTo(target)
-                }
+        for (name in listOf("user", "shared")) {
+            val old = File(context.filesDir, "rime/$name")
+            if (!migrateLegacyEntries(old, rimeDir, File(context.filesDir, "rime-upgrade-backups/legacy-$name"))) {
+                FileLogger.w(TAG, "Legacy $name migration incomplete. Remaining entries retained in the original directory.")
             }
         }
-        
-        // 迁移 shared 数据（方案文件）
-        if (oldSharedDir.exists()) {
-            oldSharedDir.listFiles()?.forEach { file ->
-                val target = File(rimeDir, file.name)
-                if (!target.exists()) {
-                    file.renameTo(target)
-                }
-            }
-        }
-        
-        // 删除旧目录
-        oldSharedDir.deleteRecursively()
-        oldUserDir.deleteRecursively()
-        
-        Log.i(TAG, "Migration complete")
     }
 
-    /** 迁移旧版 market 目录（rime/market/ → market/）。 */
     private fun migrateOldMarketDir(context: Context) {
-        val oldMarket = File(context.filesDir, "rime/market")
-        if (!oldMarket.exists()) return
-
-        val newMarket = SchemaManager.getMarketDir(context)
-        if (!newMarket.exists()) {
-            // 新位置不存在，直接重命名
-            if (oldMarket.renameTo(newMarket)) {
-                Log.i(TAG, "Migrated rime/market/ -> market/")
-            } else {
-                FileLogger.w(TAG, "Failed to rename rime/market/ to market/")
-            }
-        } else {
-            // 新位置已存在，逐项合并
-            oldMarket.listFiles()?.forEach { sub ->
-                val target = File(newMarket, sub.name)
-                if (!target.exists()) {
-                    sub.renameTo(target)
-                }
-            }
-            oldMarket.deleteRecursively()
-            Log.i(TAG, "Merged rime/market/ into market/")
+        val old = File(context.filesDir, "rime/market")
+        if (!old.exists()) return
+        if (!migrateLegacyEntries(old, SchemaManager.getMarketDir(context),
+                File(context.filesDir, "rime-upgrade-backups/legacy-market"))) {
+            FileLogger.w(TAG, "Legacy market migration incomplete. Remaining entries retained in the original directory.")
         }
+    }
+
+    /** Keep an existing active entry and archive the entire conflicting legacy entry.
+     * In particular, files from two LevelDB directories must never be interleaved. */
+    internal fun migrateLegacyEntries(old: File, target: File, conflicts: File): Boolean {
+        if (!old.exists()) return true
+        val entries = old.listFiles() ?: return false
+        if (!target.isDirectory && !target.mkdirs()) return false
+        for (entry in entries) {
+            var dest = File(target, entry.name)
+            if (dest.exists()) {
+                if (!conflicts.isDirectory && !conflicts.mkdirs()) continue
+                dest = File(conflicts, entry.name)
+            }
+            try {
+                java.nio.file.Files.move(entry.toPath(), dest.toPath())
+            } catch (_: java.io.IOException) {
+                // Another intact copy or a failed move leaves the source available on the next launch.
+            }
+        }
+        return old.delete() // Only an empty directory can be removed.
     }
 
 }

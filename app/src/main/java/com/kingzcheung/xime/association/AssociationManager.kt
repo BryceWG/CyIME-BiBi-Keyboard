@@ -83,8 +83,9 @@ object AssociationManager {
         else -> false
     }
 
-    fun recordInput(text: String) {
-        fusionEngine?.recordUserInput(text)
+    /** [preceding]、[previousCommit] 见 [UserNgramCache.recordInput]。 */
+    fun recordInput(text: String, preceding: String = "", previousCommit: String = "") {
+        fusionEngine?.recordUserInput(text, preceding, previousCommit)
     }
     
     /** Keyboard hidden: save typed observations now (typing saves at most every 30 s). */
@@ -108,6 +109,21 @@ object AssociationManager {
         cache.importData(data, merge)
     }
     
+    /**
+     * 导入文字时切词用的内置词表（[WordContinuationTable.lexicon]）：联想开着就用已经读进来的那份，没开时临时读一份，
+     * 读不到时返回 null（只学字的搭配）。
+     */
+    suspend fun importLexicon(ctx: Context): ((String) -> Boolean)? = withContext(Dispatchers.IO) {
+        val table = fusionEngine?.wordTable() ?: try {
+            NgramFusionEngine.openTextAsset(ctx.applicationContext, WordContinuationTable.ASSET).use(WordContinuationTable::read)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
+        } catch (e: Exception) {
+            Log.e(TAG, "Word continuation table failed to load for text import", e)
+            null
+        }
+        table?.lexicon()
+    }
+
     fun getCacheSize(): Int = fusionEngine?.getCacheSize() ?: 0
     
     fun isInitialized(): Boolean = fusionEngine != null

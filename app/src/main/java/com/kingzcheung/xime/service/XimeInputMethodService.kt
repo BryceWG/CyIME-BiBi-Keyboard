@@ -1180,6 +1180,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.CANDIDATE_EMOJI_KEY,
                 com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.DATETIME_CANDIDATES_KEY,
                 com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.SYMBOL_NAMES_KEY,
+                com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.CHEMICAL_FORMULAS_KEY,
                 com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.GREEK_LETTERS_KEY,
                 com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.CYLM_LONG_ALTERNATIVE_KEY,
                 com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.RARE_CHARACTERS_KEY,
@@ -4084,6 +4085,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (voiceRecognitionHandler.cancelBiBiSession()) restoreAfterVoiceFinish()
         biBiEditorLink.onEditorChanged()
         super.onStartInput(attribute, restarting)
+        keyRouter.selectedEnglishCompletion.clear()
         digitSeparatorGuess.reset()
         editorStartedAt = android.os.SystemClock.uptimeMillis()
         val preview = KeyboardPanelLaunch.isPreview(attribute, packageName)
@@ -4440,6 +4442,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 先对上回执，下面再问光标前文字时才知道记住的那份还算不算数。
         (currentInputConnection as? TrackedInputConnection)?.memory
             ?.selectionReported(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        keyRouter.selectedEnglishCompletion.onSelection(newSelStart, newSelEnd) {
+            if (isSecretEditor() || com.kingzcheung.xime.settings.IncognitoState.active) null
+            else SelectedEnglishCompletion.caret(currentInputConnection)
+        }
         inlineComposition.selectionReported(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         val restored = if (candidateState.value.isComposing && !uiState.value.inputTarget.isInternal &&
             !uiState.value.isVoiceMode && !isSecretEditor())
@@ -4507,6 +4513,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 keyRouter.resetHardwareCandidateSelection()
             }
         }
+        // 手机号、数字、邮箱框里刚打的数字这时才进了框：对得上的短语放到候选栏（见 ImeKeyRouter.offerDirectFieldDigitPhrases）。
+        keyRouter.offerDirectFieldDigitPhrases()
         if (hasHardwareKeyboard && hardwareCursorImmediateOnly) {
             try { currentInputConnection?.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE) } catch (_: Exception) { }
         }
@@ -4838,6 +4846,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         EnterKeyAction.label(editorInfo.imeOptions, appSend = SettingsPreferences.isEnterSendsEnabled(this))
 
     override fun onFinishInput() {
+        keyRouter.selectedEnglishCompletion.clear()
         biBiEditorLink.onEditorChanged()
         gameShowExplicit = false
         suspendCompositionForScreenOff()
@@ -5931,16 +5940,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
         val t = com.kingzcheung.xime.ui.theme.KeyboardThemes
         inlineSuggestionManager?.apply {
-            val c = t.getCandidateTextColor(state.themeId, isDark)
-            candidateTextColorArgb = (c.alpha * 255).toInt() shl 24 or
-                (c.red * 255).toInt() shl 16 or
-                (c.green * 255).toInt() shl 8 or
-                (c.blue * 255).toInt()
-            val label = c.copy(alpha = 0.6f)
-            labelTextColorArgb = (label.alpha * 255).toInt() shl 24 or
-                (label.red * 255).toInt() shl 16 or
-                (label.green * 255).toInt() shl 8 or
-                (label.blue * 255).toInt()
+            // 原来手拼 ARGB：Kotlin 里 shl 和 or 一样优先、从左往右算，拼出来的是错色（白字变青色，12-02 截图里的青边青字）。
+            candidateTextColorArgb = t.getCandidateTextColor(state.themeId, isDark).toArgb()
             isDarkTheme = isDark
         }
     }
@@ -6061,7 +6062,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     )
                 }
                 floatingCardBounds?.takeUnless { com.kingzcheung.xime.ui.keyboard.isFloatingRotated(state.floatingRotation) }
-                    ?.let { card -> splitKeyboardGap.hole(card.bottom.toFloat()) }?.let {
+                    ?.let { card -> splitKeyboardGap.touchHole(card.bottom.toFloat()) }?.let {
                     touchableRegion.op(it.left.roundToInt(), it.top.roundToInt(),
                         it.right.roundToInt(), it.bottom.roundToInt(), android.graphics.Region.Op.DIFFERENCE)
                 }
@@ -6100,7 +6101,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 outInsets.contentTopInsets = reportedTop
                 outInsets.visibleTopInsets = reportedTop
                 // Transparent side gutters must not swallow touches to the host app.
-                val splitHole = card?.let { splitKeyboardGap.hole(it.bottom.toFloat()) }
+                val splitHole = card?.let { splitKeyboardGap.touchHole(it.bottom.toFloat()) }
                 if (card != null && (card.width() < keyboardContainer.width || splitHole != null)) {
                     // 透明和触摸范围不改变固定键盘的避让高度。宿主底部操作栏也必须
                     // 避让整张卡片（包含工具栏/候选栏），不能仅依赖编辑框的自动平移。

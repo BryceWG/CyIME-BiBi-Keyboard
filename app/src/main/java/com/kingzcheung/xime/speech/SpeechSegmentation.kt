@@ -115,6 +115,12 @@ internal fun wholeSessionChunks(total: Int, pauses: List<Int>, maxSamples: Int =
     return chunks
 }
 
+internal fun wholeSessionBoundary(end: Int, total: Int, pauses: List<Int>): SpeechBoundary = when {
+    end == total -> SpeechBoundary.STOP
+    end in pauses -> SpeechBoundary.PAUSE
+    else -> SpeechBoundary.LIMIT
+}
+
 private const val PAUSE_TAIL_FRAMES = 8 // 256 ms of a pause stay with the sentence before it
 
 /** 32 ms acoustic frames, 1024 ms pre-roll, adaptive pauses. Every sample is decoded at most once. */

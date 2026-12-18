@@ -81,6 +81,19 @@ local function trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- 补默认值：只在没填过（或填的是空）时写。读到 nil 却存着这个键 = 这会儿读不出（系统钥匙一时取不到），
+-- 不是没填：以前见 nil 就写默认值，把用户填的接口地址和模型盖掉了（12-01「每次更新都要重填地址和模型」）。
+local function fillDefault(key, value)
+  local v = host.config.get(key)
+  if v ~= nil and trim(v) ~= "" then return end
+  if v == nil then
+    for _, k in ipairs(host.config.keys() or {}) do
+      if k == key then return end
+    end
+  end
+  host.config.set(key, value)
+end
+
 local SPARK = "https://spark-api-open.xf-yun.com/x2"
 local function usesSpark() return host.config.get("provider") == SPARK end
 
@@ -428,8 +441,8 @@ end
 
 function plugin.getSettingsSchema()
   -- 默认地址也写进配置：设置页点「保存」时宿主才会给配置里的域名联网授权
-  if trim(host.config.get(KEY_BASE_URL) or "") == "" then host.config.set(KEY_BASE_URL, DEFAULT_BASE_URL) end
-  if trim(host.config.get(KEY_MODEL) or "") == "" then host.config.set(KEY_MODEL, DEFAULT_MODEL) end
+  fillDefault(KEY_BASE_URL, DEFAULT_BASE_URL)
+  fillDefault(KEY_MODEL, DEFAULT_MODEL)
   local schema = {
     { key = "provider", label = "服务商", type = "select", options = { "自定义兼容接口", SPARK },
       helpText = "讯飞星火 X2 对应 spark-api-open.xf-yun.com。",
@@ -437,7 +450,9 @@ function plugin.getSettingsSchema()
     { key = "testConnection", label = "测试接口", type = "button", section = "接口" },
   }
   -- 提示词单独一组：一张可以增删、改名、拖动排序的列表（宿主 1.15.101 起认 type = "entries"）
-  if trim(host.config.get(KEY_PROMPTS) or "") == "" then host.config.set(KEY_PROMPTS, encodeEntries(migratedEntries())) end
+  -- 提示词列表也一样：读不出时别拿默认列表盖掉用户改过的
+  local prompts = host.config.get(KEY_PROMPTS)
+  if prompts == nil or trim(prompts) == "" then fillDefault(KEY_PROMPTS, encodeEntries(migratedEntries())) end
   schema[#schema + 1] = { key = KEY_PROMPTS, label = "改写动作", type = "entries", section = "提示词",
     defaultValue = encodeEntries(defaultEntries()), placeholder = "比如：把下面这段话翻译成英文。",
     helpText = "改写面板上的按钮按这个顺序显示。点一条改名字和提示词，长按拖动排序。" }
@@ -611,6 +626,57 @@ local lastModeId = ""
 local generating = false
 local awaitingRefresh = false  -- 动作之后宿主会用空串刷新一次；其他时候空串表示“这次没有字”
 
+-- ================= 本地翻译（12-01） =================
+-- 「翻译」先用手机上的离线模型（中英互译，不联网，不用 API）；离线不行再用接口。
+-- 剪贴板长按「翻译」走的就是这里（他 12-01「本地翻译不行吗，优先用本地」）。
+-- 宿主 1.16 起才有 host.translate.runWait；旧宿主没有，照旧只走接口。
+local OFFLINE_WAIT_MS = 20000
+
+local function canOffline()
+  return host.translate ~= nil and host.translate.runWait ~= nil
+end
+
+-- 离线能翻的方向：原文有汉字 = zh，没有汉字、有拉丁字母 = en；有假名、谚文的不算（离线只有中英）
+local function offlinePair(mode, text)
+  if not mode.translate or not canOffline() then return nil end
+  local han, latin = false, false
+  for ch in (text or ""):gmatch(UTF8_CHAR) do
+    if #ch == 1 then
+      if ch:match("%a") then latin = true end
+    else
+      local cp = codepoint(ch)
+      if (cp >= 0x3040 and cp <= 0x30FF) or (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0x1100 and cp <= 0x11FF) then return nil end
+      if (cp >= 0x4E00 and cp <= 0x9FFF) or (cp >= 0x3400 and cp <= 0x4DBF) then han = true end
+    end
+  end
+  local from = han and "zh" or (latin and "en" or nil)
+  local lang = targetLanguage(text)
+  local to = nil
+  if contains(lang, "英") then to = "en"
+  elseif (contains(lang, "中文") or contains(lang, "汉语")) and not contains(lang, "繁") then to = "zh" end
+  if from == nil or to == nil or from == to then return nil end
+  return from, to
+end
+
+-- 返回 译文 或 nil, 给用户看的原因（离线用不了时说为什么）
+local function translateLocally(mode, text)
+  local from, to = offlinePair(mode, text)
+  if from == nil then
+    if canOffline() and mode.translate then return nil, "本地翻译只有中英互译；别的语言要在「设置」里填 API" end
+    return nil, nil
+  end
+  local state, progress, size = host.translate.status(from, to)
+  if state == "unsupported" then return nil, "这台手机不支持本地翻译，要在「设置」里填 API" end
+  if state == "missing" then
+    return nil, "本地翻译要先下载模型（约 " .. tostring(size) .. " MB）：在「扩展 › 模型」下载中译英、英译中"
+  end
+  if state == "downloading" then return nil, "本地翻译模型下载中 " .. tostring(progress) .. "%，下完就能翻" end
+  local ok, out, err = pcall(host.translate.runWait, text, from, to, OFFLINE_WAIT_MS)
+  if not ok then return nil, "本地翻译出错：" .. tostring(out) end
+  if out == nil or trim(out) == "" then return nil, tostring(err or "本地翻译没有结果") end
+  return trim(out), nil
+end
+
 local function resetResult()
   result, rejected, rejectedRaw, notice = "", "", "", ""
   generating = false
@@ -629,8 +695,10 @@ end
 local function buildUi()
   local ui = {}
   if generating then return ui end
+  -- 没填密钥、但能本地翻译：照常显示原文，只放「翻译」（12-01「本地翻译不行吗」）
+  local localOnly = providerKey() == "" and canOffline()
   -- 没填密钥：一打开就说，先去设置（用户 11-03「装了插件啥都没有，不知道干啥的」）
-  if providerKey() == "" then
+  if providerKey() == "" and not localOnly then
     ui[#ui + 1] = { type = "section", label = "先填接口" }
     ui[#ui + 1] = { type = "text", value = "AI 改写用你自己的 AI 接口改写或翻译输入框里的字。点「设置」填 API 密钥、接口地址和模型。", style = "caption" }
     ui[#ui + 1] = { type = "button", key = "host:settings", label = "设置" }
@@ -659,8 +727,18 @@ local function buildUi()
     ui[#ui + 1] = { type = "section", label = "结果" }
     ui[#ui + 1] = { type = "text", value = "点下面的结果替换原文；不满意可以换一种改法。", style = "caption" }
   end
+  if localOnly then
+    ui[#ui + 1] = { type = "text", value = "没填 API：只能用本地翻译（中英互译，不联网）。润色、改错字这些要点「设置」填 API。", style = "caption" }
+  end
   ui[#ui + 1] = { type = "divider" }
   local modes = availableModes()
+  if localOnly then
+    local only = {}
+    for _, m in ipairs(modes) do
+      if m.translate then only[#only + 1] = m end
+    end
+    modes = only
+  end
   if #modes == 0 then
     ui[#ui + 1] = { type = "text", value = "还没有改写动作：点「设置」加一个。", style = "caption" }
   end
@@ -715,6 +793,22 @@ local function rewrite(mode)
     return
   end
   generating = true
+  -- 翻译：先本地，本地翻出来就用；本地不行、又没填 API，就说本地为什么不行
+  local localText, localReason = translateLocally(mode, source)
+  if localText ~= nil then
+    generating = false
+    if localText == trim(source) then
+      notice = "译文和原文一样。"
+    else
+      result = localText
+    end
+    return
+  end
+  if providerKey() == "" and localReason ~= nil then
+    generating = false
+    notice = localReason
+    return
+  end
   local ok, content, err = pcall(callApi, modePrompt(mode, source),
     source, mode.translate and TRANSLATE_SYSTEM_PROMPT or SYSTEM_PROMPT)
   generating = false

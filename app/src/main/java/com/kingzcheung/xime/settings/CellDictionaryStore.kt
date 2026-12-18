@@ -138,13 +138,13 @@ class CellDictionaryStore(val directory: File) {
     fun englishWords(id: String): List<String> = englishFile(id).takeIf { it.isFile }?.readLines()
         ?.filter { it.isNotBlank() }.orEmpty()
 
-    /** Only applied dictionaries feed the independent English keyboard. Sort once, then binary-search per key. */
+    /** Only applied dictionaries feed the independent English keyboard (not gated by the Chinese-keyboard English switch). Sort once, then binary-search per key. */
     fun englishCompletions(prefix: String, limit: Int): List<String> {
         if (prefix.isEmpty() || limit <= 0) return emptyList()
         val words = englishIndex?.takeIf { it.first == directory }?.second ?: synchronized(lock) {
             englishIndex?.takeIf { it.first == directory }?.second ?: read().let { state ->
-                val active = if (state.appliedEnglish) state.applied.sorted().flatMap(::englishWords)
-                    .distinctBy { it.lowercase() }.sortedWith(String.CASE_INSENSITIVE_ORDER) else emptyList()
+                val active = state.applied.sorted().flatMap(::englishWords)
+                    .distinctBy { it.lowercase() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
                 englishIndex = directory to active
                 active
             }

@@ -3,6 +3,7 @@ package com.kingzcheung.xime.speech
 import com.kingzcheung.xime.service.VoiceMarks
 import com.kingzcheung.xime.service.normalizeVoiceText
 import com.kingzcheung.xime.service.withoutCjkSpaces
+import com.kingzcheung.xime.service.formatVoiceScript
 import com.kingzcheung.xime.settings.InputLanguage
 import org.junit.Assert.*
 import org.junit.Test
@@ -176,5 +177,34 @@ class SpeechPunctuationTest {
         assertEquals("안녕 하세요", withoutCjkSpaces("안녕 하세요"))
         assertEquals("はい分かりました", withoutCjkSpaces("はい 分かりました"))
         assertEquals("体温36.5度", withoutCjkSpaces("体温 36.5度"))
+    }
+
+    @Test fun `convert names after applying the requested pause spacing`() {
+        val converted = mutableListOf<String>()
+        val traditional: (String) -> String = { raw ->
+            converted += raw
+            raw.replace("周杰伦", "周杰倫").replace("李连杰", "李連杰").replace("杰 ", "傑 ").replace("伦", "倫")
+        }
+        assertEquals("周杰倫和李連杰", formatVoiceScript("周 杰 伦 和 李 连 杰", false, traditional))
+        assertEquals("周 傑 倫", formatVoiceScript("周 杰 伦", true, traditional))
+        assertEquals("用Jay Chou搜索", formatVoiceScript("用 Jay Chou 搜索", false, traditional))
+        assertEquals(listOf("周杰伦和李连杰", "周 杰 伦", "用Jay Chou搜索"), converted)
+        assertEquals("周杰伦", formatVoiceScript("周 杰 伦", false, null))
+    }
+
+    @Test fun `whole session joins forced cuts but preserves detected pauses and English word spaces`() {
+        val second = 16_000
+        val pauses = listOf(9 * second)
+        val total = 21 * second
+        val boundaries = wholeSessionChunks(total, pauses, maxSamples = 10 * second)
+            .map { (_, end) -> wholeSessionBoundary(end, total, pauses) }
+        assertEquals(listOf(SpeechBoundary.PAUSE, SpeechBoundary.LIMIT, SpeechBoundary.STOP), boundaries)
+        fun join(words: List<String>): String {
+            val transcript = SpeechTranscript(keepMarks = true)
+            words.forEachIndexed { i, word -> transcript.update(i.toLong(), word, boundaries[i]) }
+            return transcript.text()
+        }
+        assertEquals("介绍 周杰伦", join(listOf("介绍", "周杰", "伦")))
+        assertEquals("介绍 Jay Chou", join(listOf("介绍", "Jay", "Chou")))
     }
 }

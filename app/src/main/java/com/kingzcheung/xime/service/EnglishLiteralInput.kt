@@ -50,7 +50,7 @@ internal fun commitEnglishLetter(
     commit: (String) -> Boolean,
 ): CandidateState? {
     // 撇号、马来语的连字符（[markJoinsWord]）也像字母一样接进当前词，补全按整个词找。
-    require(key.length == 1 && (key[0].isLetter() || key == WORD_APOSTROPHE || key == WORD_HYPHEN))
+    require(key.length == 1 && (key[0].isLetter() || key[0] in '0'..'9' || key == WORD_APOSTROPHE || key == WORD_HYPHEN))
     // ß 没有单个大写字母（uppercase 是 SS）：Shift 时照旧打 ß。
     val text = if (shifted) key.uppercase().takeIf { it.length == 1 } ?: key else key.lowercase()
     if (!commit(if (afterGlide) " $text" else text)) return null

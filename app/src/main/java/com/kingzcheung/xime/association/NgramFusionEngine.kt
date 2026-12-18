@@ -14,6 +14,21 @@ class NgramFusionEngine(private val context: Context, private val userNgramCache
         const val USER_WEIGHT = 0.15f
         /** Typed observations reach full weight after this many events on the same context. */
         const val USER_CONFIDENCE_EVENTS = 8f
+
+        /**
+         * 打包时 .gz 资源会被解压、去掉 .gz 后缀放进安装包（AssetManager 只认去掉后缀的名字），
+         * 所以先按去掉后缀的名字读纯文本，找不到再按原名读 gzip。
+         */
+        internal fun openTextAsset(context: Context, name: String): java.io.Reader {
+            val plain = name.removeSuffix(".gz")
+            if (plain != name) {
+                try {
+                    return context.assets.open(plain).reader(Charsets.UTF_8)
+                } catch (_: java.io.FileNotFoundException) {
+                }
+            }
+            return java.util.zip.GZIPInputStream(context.assets.open(name)).reader(Charsets.UTF_8)
+        }
     }
     
     private var lambda = DEFAULT_LAMBDA
@@ -57,23 +72,10 @@ class NgramFusionEngine(private val context: Context, private val userNgramCache
         return isInitialized
     }
     
-    /**
-     * 打包时 .gz 资源会被解压、去掉 .gz 后缀放进安装包（AssetManager 只认去掉后缀的名字），
-     * 所以先按去掉后缀的名字读纯文本，找不到再按原名读 gzip。
-     */
-    private fun openTextAsset(name: String): java.io.Reader {
-        val plain = name.removeSuffix(".gz")
-        if (plain != name) {
-            try {
-                return context.assets.open(plain).reader(Charsets.UTF_8)
-            } catch (_: java.io.FileNotFoundException) {
-            }
-        }
-        return java.util.zip.GZIPInputStream(context.assets.open(name)).reader(Charsets.UTF_8)
-    }
+    private fun openTextAsset(name: String): java.io.Reader = openTextAsset(context, name)
 
-    fun recordUserInput(text: String) {
-        userNgramCache.recordInput(text)
+    fun recordUserInput(text: String, preceding: String = "", previousCommit: String = "") {
+        userNgramCache.recordInput(text, preceding, previousCommit)
     }
     
     /** [afterWholeWord]: see [BaseAssociationModel.predict]; only the corpus table depends on it. */
@@ -98,10 +100,23 @@ class NgramFusionEngine(private val context: Context, private val userNgramCache
         userNgramCache.profileCandidates(context).forEach { candidate ->
             allCandidates[candidate.text] = (allCandidates[candidate.text] ?: 0f) + USER_WEIGHT * candidate.score / 0.4f
         }
+        // 打字学到的词组接续（上文最后一个词后面接过的整词）：和学到的字同一个份额、同样按次数慢慢加权。
+        val phrases = userNgramCache.phraseCandidates(context)
+        val phraseConfidence = minOf(1f, phrases.observations / USER_CONFIDENCE_EVENTS)
+        // 打完「明天」接「开会」，字的接续里也记了一次「天→开」：同一次打字，整词已经算了，这一份不再给单个「开」，
+        // 否则单字「开」总排在「开会」前面。字自己多出来的（单独打过「开」）照常算。
+        val explainedByWords = HashMap<String, Float>()
+        phrases.words.forEach { (word, share) ->
+            val score = USER_WEIGHT * phraseConfidence * share
+            allCandidates[word] = (allCandidates[word] ?: 0f) + score
+            val first = word.substring(0, word.offsetByCodePoints(0, 1))
+            explainedByWords[first] = (explainedByWords[first] ?: 0f) + score
+        }
         val userCandidates = userNgramCache.getUserCandidates(context, 10)
         val confidence = minOf(1f, userNgramCache.observationCount(context) / USER_CONFIDENCE_EVENTS)
         userCandidates.forEach { (word, userScore) ->
-            allCandidates[word] = (allCandidates[word] ?: 0f) + USER_WEIGHT * confidence * userScore
+            val score = USER_WEIGHT * confidence * userScore - (explainedByWords[word] ?: 0f)
+            if (score > 0f) allCandidates[word] = (allCandidates[word] ?: 0f) + score
         }
 
         return allCandidates.map { (word, score) ->
@@ -122,4 +137,7 @@ class NgramFusionEngine(private val context: Context, private val userNgramCache
     suspend fun importLearningData(data: PersonalLearningData, merge: Boolean = false) = userNgramCache.importData(data, merge)
     
     fun isInitialized(): Boolean = isInitialized
+
+    /** 已经读进来的整词接续表（导入文字切词也用它，不再读一遍）。 */
+    internal fun wordTable(): WordContinuationTable? = wordTable
 }

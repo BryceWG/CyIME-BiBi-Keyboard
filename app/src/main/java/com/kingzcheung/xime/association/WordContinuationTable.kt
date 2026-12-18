@@ -47,6 +47,51 @@ class WordContinuationTable private constructor(
         return null
     }
 
+    /**
+     * 导入文字时切词用的词表：表里的上文（2–4 个字）和接续里两个字以上的，都是内置词库里的词。
+     * 只在导入时建一份接续的排序下标（二十来万个 Int），不常驻；见 [PersonalLearningData.fromText]。
+     */
+    fun lexicon(): (String) -> Boolean {
+        val words = (0 until textStart.size - 1).filter { textStart[it + 1] - textStart[it] >= 2 }
+            .sortedWith { a, b -> compareCandidates(a, b) }.toIntArray()
+        return { word ->
+            (word.length in MIN_CONTEXT_LENGTH..MAX_CONTEXT_LENGTH && find(word, 0) >= 0) || containsCandidate(words, word)
+        }
+    }
+
+    private fun candidateLength(index: Int) = textStart[index + 1] - textStart[index]
+
+    private fun compareCandidates(a: Int, b: Int): Int {
+        val startA = textStart[a]
+        val startB = textStart[b]
+        val lengthA = candidateLength(a)
+        val lengthB = candidateLength(b)
+        for (index in 0 until minOf(lengthA, lengthB)) {
+            val difference = text[startA + index].code - text[startB + index].code
+            if (difference != 0) return difference
+        }
+        return lengthA - lengthB
+    }
+
+    private fun containsCandidate(sorted: IntArray, word: String): Boolean {
+        var low = 0
+        var high = sorted.size - 1
+        while (low <= high) {
+            val middle = (low + high) ushr 1
+            val candidate = sorted[middle]
+            val start = textStart[candidate]
+            val length = candidateLength(candidate)
+            var order = 0
+            for (index in 0 until minOf(length, word.length)) {
+                order = text[start + index].code - word[index].code
+                if (order != 0) break
+            }
+            if (order == 0) order = length - word.length
+            if (order < 0) low = middle + 1 else if (order > 0) high = middle - 1 else return true
+        }
+        return false
+    }
+
     /** Row of the context equal to tail.substring(from), or -1. */
     private fun find(tail: String, from: Int): Int {
         var low = 0

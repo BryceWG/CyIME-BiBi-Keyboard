@@ -126,6 +126,35 @@ class CellDictionaryTest {
         assertTrue(store.englishWords(entry.id).isEmpty())
     }
 
+    @Test fun `imported english words work in direct English and cyime_english even when Chinese-keyboard switch is off`() {
+        val store = store()
+        val entry = store.install("Ame\nTensorRT\nKubernetes\n".toByteArray())
+        assertEquals(3, entry.english)
+        // 未应用前英文直接输入不给词。
+        assertTrue(store.englishCompletions("ten", 5).isEmpty())
+        // 应用词库但「分类词库英文候选」（仅管中文键盘）保持默认关：英文直接输入仍应补全出导入的英文词。
+        store.select(entry.id, true)
+        store.markApplied(setOf(entry.id))
+        assertFalse(store.read().appliedEnglish)
+        assertEquals(listOf("TensorRT"), store.englishCompletions("ten", 5))
+        assertEquals(listOf("Kubernetes"), store.englishCompletions("kub", 5))
+        // 英文单词方案（cyime_english）同样直接挂载 user_cyime_cells_en26，而中文 rime_ice 保持未挂载。
+        val rime = temp.newFolder()
+        val schemas = listOf(SchemaMeta("rime_ice", "拼音"), SchemaMeta(InputModes.ENGLISH_WORDS, "英文单词"))
+        schemas.forEach { File(rime, "${it.schemaId}.schema.yaml").writeText("translator:\n  dictionary: ${it.schemaId}\n") }
+        CellDictionaryRime.prepare(rime, store, schemas, setOf(entry.id), includeEnglish = false)
+        assertFalse(File(rime, "rime_ice.custom.yaml").readText().contains(CellDictionaryEnglish.NAMESPACE))
+        val enCustom = File(rime, "${InputModes.ENGLISH_WORDS}.custom.yaml").readText()
+        assertTrue(enCustom.contains("table_translator@cyime_cells_en"))
+        assertTrue(enCustom.contains("\"schema/dependencies/+\": [\"user_cyime_cells_en26\"]"))
+        assertTrue(File(rime, "user_cyime_cells_en26.dict.yaml").readText().contains("TensorRT\ttensorrt\t"))
+        // 取消应用后同步清理 cyime_english.custom.yaml 与英文补全。
+        CellDictionaryRime.prepare(rime, store, schemas, emptySet(), includeEnglish = false)
+        assertFalse(File(rime, "${InputModes.ENGLISH_WORDS}.custom.yaml").readText().contains(CellDictionaryEnglish.NAMESPACE))
+        store.markApplied(emptySet())
+        assertTrue(store.englishCompletions("ten", 5).isEmpty())
+    }
+
     @Test fun optionalEnglishSelectionRollsBackIndependentlyOfChineseDictionaries() {
         val store = store()
         val entry = store.install("你好 ni hao\nAme\n".toByteArray())

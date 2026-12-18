@@ -11,6 +11,7 @@ import androidx.compose.material.icons.twotone.FontDownload
 import androidx.compose.material.icons.twotone.Functions
 import androidx.compose.material.icons.twotone.Link
 import androidx.compose.material.icons.twotone.Schedule
+import androidx.compose.material.icons.twotone.Science
 import androidx.compose.material.icons.twotone.SpaceBar
 import androidx.compose.material.icons.twotone.Translate
 import androidx.compose.material3.HorizontalDivider
@@ -128,6 +129,12 @@ private fun ChineseOutputSection() {
             checked = input.symbolNames, onCheckedChange = { input.copy(symbolNames = it).save(context) },
             costItem = com.kingzcheung.xime.settings.PerformanceCosts.Item.SYMBOL_NAMES)
         CandidateExtraLegend("symbol-names-legend", "sheshidu", listOf("摄氏度"), "℃", input.symbolNames)
+        HorizontalDivider()
+        SettingsToggleItem(Icons.TwoTone.Science, "化学式",
+            "打物质名时给出化学式，如 硫酸亚铁 FeSO₄",
+            checked = input.chemicalFormulas, onCheckedChange = { input.copy(chemicalFormulas = it).save(context) },
+            costItem = com.kingzcheung.xime.settings.PerformanceCosts.Item.CHEMICAL_FORMULAS)
+        CandidateExtraLegend("chemical-formulas-legend", "liusuanyatie", listOf("硫酸亚铁"), "FeSO₄", input.chemicalFormulas)
         HorizontalDivider()
         SettingsToggleItem(Icons.TwoTone.Functions, "希腊字母",
             "打 xita、pi、alpha 时给出 θ、π、α",

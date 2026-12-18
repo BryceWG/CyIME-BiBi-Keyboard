@@ -118,6 +118,8 @@ data class CandidatePageState(
     val matchT9Geometry: Boolean = false,
     val qwertyGeometry: CandidateQwertyGeometry? = null,
     val floating: Boolean = false,
+    /** 连续两个相同声母也要在切换音节时将左栏滚回首项。 */
+    val railSyllableStart: Int? = null,
 )
 
 /**
@@ -320,8 +322,11 @@ private fun CandidatePageContent(
                             val itemHeightDp = with(LocalDensity.current) {
                                 (railListHeightPx / 4).coerceAtLeast(1).toDp()
                             }
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                itemsIndexed(railItems) { index, item ->
+                            LazyColumn(modifier = Modifier.fillMaxSize(),
+                                state = remember(railItems, state.railSyllableStart) { LazyListState() }) {
+                                itemsIndexed(railItems, key = { index, item ->
+                                    "$isPinyinRail:${state.railSyllableStart}:$index:$item"
+                                }) { index, item ->
                                     CandidateRailSymbolKey(
                                         text = item,
                                         onClick = {
@@ -919,8 +924,12 @@ private fun SizedExpandedLeftRail(state: CandidatePageState, callbacks: Candidat
             val rowHeight = if (state.choosingMergedLetter && items.isNotEmpty()) maxHeight / items.size else metrics.rowHeightDp.dp
             // 九键读音（不是 14 键挑字母）和候选字一样大，各自缩到放得下（用户 11-13、11-15）。
             val pinyin = state.railPinyinOptions.isNotEmpty() && !state.choosingMergedLetter
-            LazyColumn(Modifier.fillMaxSize().testTag("expanded-pinyin-options")) {
-                itemsIndexed(items) { index, item ->
+            LazyColumn(Modifier.fillMaxSize().testTag("expanded-pinyin-options"),
+                state = remember(items, state.railSyllableStart) { LazyListState() }) {
+                // 换音节或切回符号时，旧按压不能在松手时点中新一栏的同一位置。
+                itemsIndexed(items, key = { index, item ->
+                    "${state.railPinyinOptions.isNotEmpty()}:${state.railSyllableStart}:$index:$item"
+                }) { index, item ->
                     T9CandidateItem(text = item, onClick = {
                         if (state.railPinyinOptions.isNotEmpty()) callbacks.onRailPinyinSelect?.invoke(index)
                         else callbacks.onCommitText?.invoke(item)

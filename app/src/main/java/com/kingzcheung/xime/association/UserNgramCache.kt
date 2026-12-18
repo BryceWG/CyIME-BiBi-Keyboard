@@ -16,6 +16,8 @@ class UserNgramCache(context: Context) {
     private var profileName = ""
     private var continuations = emptyList<PersonalContinuation>()
     private var profileIndex = PersonalContinuationIndex(emptyList())
+    /** 打字学到的词组接续：上一次上屏的词 → 紧接着上屏的词（「明天」后面接「开会」），联想里整词给出。 */
+    private val phrases = TypedPhraseTable()
     private val stateLock = Any()
     private val fileMutex = Mutex()
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -54,14 +56,25 @@ class UserNgramCache(context: Context) {
         }
     }
 
-    fun recordInput(text: String) {
+    /**
+     * 学一次上屏。[preceding] 是这次上屏前紧挨着的上文（输入框里的，可空），[previousCommit] 是上一次上屏的词，
+     * 只在它正好紧挨着这次上屏时才传（中间没挪光标、没删、没换输入框）。
+     *
+     * 以前每次上屏只拿这一段自己切字学：一个词一个词上屏打的句子，词和词之间的接续（「天→开」）从来没记过，
+     * 联想也就学不到「明天」后面常接「开会」（群友 12-02「我都是词组和词组打的句子，记不住词组的组合」）。
+     * 现在上文最后两个字和这次上屏连起来学，只记落在这次上屏里的组合，上文自己的组合在它上屏时已经记过。
+     */
+    fun recordInput(text: String, preceding: String = "", previousCommit: String = "") {
         val tokens = tokenize(text)
         if (tokens.isEmpty()) return
+        val lead = tokenize(preceding).takeLast(2)
+        val all = lead + tokens
         synchronized(stateLock) {
             recentInputs.addAll(tokens)
             if (recentInputs.size > 100) recentInputs.subList(0, recentInputs.size - 100).clear()
-            tokens.windowed(2).forEach { bigramTrie.insert(it) }
-            tokens.windowed(3).forEach { trigramTrie.insert(it) }
+            all.windowed(2).drop(maxOf(0, lead.size - 1)).forEach { bigramTrie.insert(it) }
+            all.windowed(3).drop(maxOf(0, lead.size - 2)).forEach { trigramTrie.insert(it) }
+            if (TypedPhraseTable.learns(previousCommit, text)) phrases.record(previousCommit, text)
             dirty = true
             // 每次保存都要把全部学习条目（上限 10 万＋10 万条）重新编码、整份写盘，原来每次上屏停顿 0.5 秒就写一次，
             // 打字时 CPU 和存储一直在忙。打字中最多每 [saveDelayMs] 写一次，键盘收起时 [flush] 立刻写。
@@ -101,6 +114,10 @@ class UserNgramCache(context: Context) {
 
     fun profileCandidates(context: String): List<AssociationCandidate> = synchronized(stateLock) { profileIndex.predict(context) }
 
+    /** 打字学到的、上文最后一个词后面接过的词（各自占比）和这个词后面一共接过几次，见 [TypedPhraseTable.predict]。 */
+    fun phraseCandidates(context: String, topK: Int = 10): TypedPhraseTable.Prediction =
+        synchronized(stateLock) { phrases.predict(context, topK) }
+
     /** Observations behind [getUserCandidates] for this context: the trigram node when it has any, else the bigram node. */
     fun observationCount(context: String): Long = synchronized(stateLock) {
         val tokens = tokenize(context)
@@ -110,7 +127,8 @@ class UserNgramCache(context: Context) {
     }
     fun snapshot(): PersonalLearningData = synchronized(stateLock) {
         PersonalLearningData(bigramTrie.getAllEntries().map { LearnedSequence(it.first, it.second) },
-            trigramTrie.getAllEntries().map { LearnedSequence(it.first, it.second) }, recentInputs.toList(), profileName, continuations)
+            trigramTrie.getAllEntries().map { LearnedSequence(it.first, it.second) }, recentInputs.toList(), profileName, continuations,
+            phrases.entries())
     }
     private fun replaceInMemory(data: PersonalLearningData) = synchronized(stateLock) {
         bigramTrie.clear(); trigramTrie.clear()
@@ -120,6 +138,7 @@ class UserNgramCache(context: Context) {
         profileName = data.profileName
         continuations = data.continuations
         profileIndex = PersonalContinuationIndex(continuations)
+        phrases.replaceWith(data.phrases)
     }
     private fun write(data: PersonalLearningData) {
         // Large imported corpora are immutable blobs. Ordinary typing rewrites only
@@ -160,7 +179,9 @@ class UserNgramCache(context: Context) {
             ?.filter { it.isFile && it.name.endsWith(".json") && it.name != "$current.json" }
             ?.forEach { if (!it.delete()) Log.w("UserNgramCache", "Unable to remove old learning profile ${it.name}") }
     }
-    suspend fun save() {
+    suspend fun save() = save(PersonalLearningData::boundedForStorage)
+
+    internal suspend fun save(bound: (PersonalLearningData) -> PersonalLearningData) {
         val caller = currentCoroutineContext()[Job]
         synchronized(stateLock) {
             if (pendingSave !== caller) pendingSave?.cancel()
@@ -170,9 +191,11 @@ class UserNgramCache(context: Context) {
             check(loaded) { "学习数据尚未成功读取，不能覆盖保存" }
             val data = synchronized(stateLock) { dirty = false; snapshot() }
             try {
-                val bounded = data.boundedForStorage()
-                // 越过上限时内存里也换成裁剪后的数据，否则下次保存又要整份排序一次。
-                if (bounded !== data) replaceInMemory(bounded)
+                val bounded = bound(data)
+                // 裁剪期间仍能打字。只在内存未变时换回快照，新输入或清空操作已安排自己的保存。
+                if (bounded !== data) synchronized(stateLock) {
+                    if (!dirty) replaceInMemory(bounded)
+                }
                 write(bounded)
             } catch (error: Throwable) {
                 synchronized(stateLock) { dirty = true }
@@ -191,10 +214,13 @@ class UserNgramCache(context: Context) {
             replaceInMemory(result)
         }
     }
-    fun clear() = synchronized(stateLock) {
+    fun clear() { clearAndSave() }
+
+    internal fun clearAndSave(): Job = synchronized(stateLock) {
         replaceInMemory(PersonalLearningData())
+        dirty = true
         pendingSave?.cancel()
-        pendingSave = saveScope.launch { save() }
+        saveScope.launch { save() }.also { pendingSave = it }
     }
     fun getCacheSize(): Int = synchronized(stateLock) { bigramTrie.size() + trigramTrie.size() }
 

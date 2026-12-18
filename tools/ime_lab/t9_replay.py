@@ -353,7 +353,7 @@ def run_replay(args):
     letters = args.variant.startswith("letters")
     if letters != (args.schema != "t9_pinyin"):
         raise ValueError("--variant letters goes with a 26-key --schema (rime_ice); digits with t9_pinyin")
-    protocol = dict(key_delay_ms=args.key_delay_ms, row_limit=20, boundary_limit=100,
+    protocol = dict(key_delay_ms=args.key_delay_ms, key_timing="from_key_start_including_separator_and_lock", row_limit=20, boundary_limit=100,
                     settle_timeout_ms=5000, modes=["continuous"] if letters else ["continuous", "paused"],
                     variant=args.variant, schema=args.schema, schema_patch=args.schema_patch, runtime="android",
                     **({"cpus": args.cpus} if args.cpus else {}))
@@ -475,7 +475,7 @@ def main(argv=None):
     run.add_argument("--sdk", type=Path)
     run.add_argument("--adb", type=Path)
     run.add_argument("--java-home", type=Path)
-    run.add_argument("--key-delay-ms", type=int, choices=range(0, 1001), default=35, metavar="0..1000")
+    run.add_argument("--key-delay-ms", type=int, choices=range(0, 1001), default=50, metavar="0..1000")
     run.add_argument("--baseline", type=Path)
     run.add_argument("--assertions", type=Path)
     run.add_argument("--keep-device", action="store_true", help="Retain this run's isolated device resources for diagnostics")

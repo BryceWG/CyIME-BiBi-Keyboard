@@ -3,6 +3,7 @@ package com.kingzcheung.xime.ui.keyboard
 import com.kingzcheung.xime.ui.theme.KeyShapes
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 
 import android.annotation.SuppressLint
@@ -82,7 +83,7 @@ import com.kingzcheung.xime.R
 import com.kingzcheung.xime.rime.T9InputController
 import com.kingzcheung.xime.service.CandidateState
 import com.kingzcheung.xime.service.usesT9CandidateNavigation
-import com.kingzcheung.xime.service.highlightedT9Syllable
+import com.kingzcheung.xime.service.highlightedT9Option
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
 import com.kingzcheung.xime.util.PermissionHelper
 import com.kingzcheung.xime.util.SubcharHelper
@@ -537,9 +538,11 @@ private fun T9KeyboardContent(
                     .background(frostedKeyColor(keyBackgroundColor, keyTextColor, frostedGlass))
             ) {
                 val showCandidates = controller.leftPanelState != T9InputController.LeftPanelState.IDLE
-                // 左栏只关心高亮候选的第一个音节：只读这一项，候选换了但音节没变（多数按键）时左栏不跟着重组。
-                val highlightedSyllable by remember(candidateState, uiState.inputProfile) {
-                    androidx.compose.runtime.derivedStateOf { candidateState.value.highlightedT9Syllable(uiState.inputProfile) }
+                // 同一个音节可能有多个切分，左栏只在对应的选项变化时重组。
+                val highlightedOption by remember(candidateState, uiState.inputProfile, controller) {
+                    androidx.compose.runtime.derivedStateOf {
+                        candidateState.value.highlightedT9Option(uiState.inputProfile, controller.firstOptions, controller.inputBuffer)
+                    }
                 }
                 val currentFirstOptions = controller.firstOptions
                 // 空闲态符号列表来自 xime.yaml keyboard.t9.side_symbols（可自定义，>4 滚动）
@@ -579,7 +582,7 @@ private fun T9KeyboardContent(
                         val explicitSelection = controller.leftPanelState == T9InputController.LeftPanelState.SELECTION &&
                             controller.isSelectedOptionInCurrentCandidates()
                         val isSelected = option != null && if (explicitSelection) controller.selectedOption == option
-                            else option.pinyin == highlightedSyllable
+                            else option == highlightedOption
                         T9CandidateItem(
                             text = item,
                             preserveWidth = !showCandidates && customSymbols != null,
@@ -603,6 +606,7 @@ private fun T9KeyboardContent(
                             fitTo = if (showCandidates) displayItems else emptyList(),
                             modifier = Modifier.fillMaxWidth().height(metrics.rowHeightDp.dp)
                                 .testTag("t9-pinyin-option:$index")
+                                .semantics { if (option != null) selected = isSelected }
                         )
                     }
                     if (!showCandidates) item(key = "edit") {
@@ -614,7 +618,9 @@ private fun T9KeyboardContent(
             }
 
             KeyboardModeKey(
-                slot = 1, onKeyPress = onKeyPress,
+                // 「123 和 !@# 对调」：左列和底排两个模式键跟主键盘一样按 modeSlotOrder 排。
+                slot = com.kingzcheung.xime.keyboard.modeSlotOrder(LocalKeyboardInputPreferences.current.swapModeKeys)[0],
+                onKeyPress = onKeyPress,
                 backgroundColor = specialKeyBackgroundColor, textColor = specialKeyTextColor,
                 modifier = Modifier.fillMaxWidth().weight(1f), onKeyPressDown = onKeyPressDown,
                 shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius,
@@ -751,7 +757,8 @@ private fun T9KeyboardContent(
             }
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 KeyboardModeKey(
-                    slot = 2, onKeyPress = onKeyPress,
+                    slot = com.kingzcheung.xime.keyboard.modeSlotOrder(LocalKeyboardInputPreferences.current.swapModeKeys)[1],
+                    onKeyPress = onKeyPress,
                     backgroundColor = specialKeyBackgroundColor, textColor = specialKeyTextColor,
                     modifier = Modifier.weight(NineGridFrame.BOTTOM_MODE), onKeyPressDown = onKeyPressDown,
                     shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius,

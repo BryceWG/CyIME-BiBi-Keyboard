@@ -73,6 +73,7 @@ class RareCharacterDictionaryTest {
         assertTrue(listOf("四糸乃", "si si nai") in japanese)
         assertTrue(listOf("乫", "jia") in korean)
         assertTrue(listOf("佢", "qu") in cantonese)
+        assertTrue(listOf("暃", "fei") in rows("cyime_rare.txt"))
         for (list in listOf(japanese, korean, cantonese)) list.forEach { row ->
             assertEquals(row.toString(), 2, row.size)
             assertFalse(row.toString(), row[0] in rare)

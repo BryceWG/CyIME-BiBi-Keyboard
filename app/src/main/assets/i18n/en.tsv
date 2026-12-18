@@ -1001,6 +1001,8 @@ AI 模型	AI models
 中英混输	Mixed Chinese–English
 时间日期候选	Date and time candidates
 打符号名出符号	Type symbol names for symbols
+化学式	Chemical formulas
+打物质名时给出化学式，如 硫酸亚铁 FeSO₄	Suggest chemical formulas after compound names, e.g. 硫酸亚铁 FeSO₄
 希腊字母	Greek letters
 每键 +{0} ms(慢 {1}%)	+{0} ms per key ({1}% slower)
 慢键 +{0} ms	Slow keys +{0} ms
@@ -3652,7 +3654,8 @@ Shift、Ctrl、空格、删除键的小技巧	Tips for Shift, Ctrl, Space and De
 九键、全拼和双拼按整句常用说法组词，长句更准。推荐。	Builds whole sentences from common phrasing on 9-key, Pinyin and Shuangpin for better long input. Recommended.
 九键停顿后给出纠正的多少	How many corrections 9-key offers after a pause
 九键按数字时也用下面开着的模糊音，开得越多越慢	Use the fuzzy pinyin below while typing digits on T9; the more you turn on, the slower it gets
-九键点左侧读音时，颜色浅的是相近读音。14 键双拼不适用。	On T9, lighter readings in the left column are similar sounds. Not for 14-key double pinyin.
+九键左栏中，近音带下划线。同名读音占用的按键数不同。	On T9, similar sounds are underlined. Repeated readings use different numbers of keys.
+现在只在左栏选近音。打开后，按数字也能直接出近音。	Tap a reading on the left for similar sounds. Turn this on to get them as you type digits.
 九键长按出数字。	On 9-key, long-press types the digit.
 也显示相册里最新的照片	Also show your latest photos
 五笔等常用方案在「扩展 › 方案」里获取。	Get common schemes like Wubi in “Extensions › Schemes”.

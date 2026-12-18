@@ -128,6 +128,18 @@ class SpellingPatchesTest {
         }
     }
 
+    /**
+     * 导入的 26 键全拼方案（朙月拼音等）：设置页的「邻键纠错」和强度滑条对它们能动，以前方案里没有纠错的键，引擎不纠。
+     * 现在补丁里补上纠错、用实测键位、强度按滑条（默认档同雾凇 2.3）。
+     */
+    @Test fun importedFullPinyinSchemasGetNeighborCorrectionAndStrength() {
+        assertEquals(listOf("\"translator/enable_correction\": true", "\"translator/cyime_neighbor_correction\": true",
+            "\"t9/correction_lead_bias\": 2.3"),
+            SpellingPatches.importedCorrectionParts(TypoStrength.LEAD_DEFAULT).flatMap { it.lines })
+        assertEquals("\"t9/correction_lead_bias\": 99.0",
+            SpellingPatches.importedCorrectionParts(TypoStrength.Lead.NEVER).flatMap { it.lines }.last())
+    }
+
     @Test fun anAndAngLeaveIanAndUanToTheirOwnGroups() {
         val toAn = Regex("(^|[^iu])ang$")
         val toAng = Regex("(^|[^iu])an$")

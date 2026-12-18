@@ -104,6 +104,8 @@ def validate_fingerprints(directory, manifest, metadata, protocol):
         audit.require(matches, f"{directory}: metadata.runtime differs from protocol_settings.runtime")
     elif isinstance(runtime, str) and (runtime == "host" or runtime.startswith("host-")):
         raise audit.EvidenceError(f"{directory}: host protocol requires runner metadata.runtime")
+    audit.require(protocol.get("key_timing") == metadata.get("key_timing"),
+                  f"{directory}: replay metadata differs from protocol_settings.key_timing")
     # Strategies introduced by a host runner must agree when both layers record
     # them. The complete protocol object (including extra keys) is compared later.
     for field in protocol.keys() - set(PROTOCOL_FIELDS) - {"runtime"}:

@@ -409,7 +409,7 @@ class VoiceRecognitionHandler(
         }
         val ic = getInputConnection()
         val partial = lastPartialText
-        Log.d(TAG, "commitPendingOnRelease: ic=${ic != null}, partial='$partial', suppress=$suppressDuplicateFinal")
+        Log.d(TAG, "commitPendingOnRelease: ic=${ic != null}, suppress=$suppressDuplicateFinal")
         if (ic == null) return
         if (partial.isEmpty()) return
         val finalText = partial
@@ -489,7 +489,6 @@ class VoiceRecognitionHandler(
             onVoiceComplete()
             return
         }
-        Log.d(TAG, "Speech result (final): $text")
 
         if (toolbarSession && (sessionAbandoned || suppressDuplicateFinal)) return
         val wasFinishing = finishing
@@ -596,7 +595,6 @@ class VoiceRecognitionHandler(
             }
             ic.commitText(finalText, 1)
         }
-        Log.d(TAG, "commitFinal: final='$finalText', partial='$partial'")
     }
     
     /** 隔空输入：清掉手机输入框里的预览，把这一句发到电脑。 */
@@ -681,9 +679,8 @@ class VoiceRecognitionHandler(
                 (part.language == InputLanguage.CHINESE || part.language == InputLanguage.UNSPECIFIED)))
             normalizeVoiceText(part.text, language, keep, if (index == segments.lastIndex) marks else marks.copy(trailing = true),
                 arabicNumbers)
-        }.filter(String::isNotEmpty).joinToString(" ").let { traditional?.invoke(it) ?: it }
-            // 「停顿处加空格」关掉：中文里不留停顿和去掉的标点变成的空格，英文单词之间照常空格。在纠错之前做，纠错词表按看到的写。
-            .let { if (SettingsPreferences.isSttPauseSpace(context)) it else withoutCjkSpaces(it) }
+        }.filter(String::isNotEmpty).joinToString(" ")
+            .let { formatVoiceScript(it, SettingsPreferences.isSttPauseSpace(context), traditional) }
             .let { corrections?.apply(it) ?: it }
     }
 
@@ -701,7 +698,6 @@ class VoiceRecognitionHandler(
         val cleanText = normalizeResult(text, parts)
         if (cleanText == lastPartialText) return
         lastPartialText = cleanText
-        Log.d(TAG, "Speech result (partial): $cleanText")
 
         val ic = getInputConnection()
         if (ic != null && remoteSink != null) {
@@ -738,8 +734,8 @@ class VoiceRecognitionHandler(
 
     private fun handleSpeechError(error: String, userVisible: Boolean) {
         if (!acceptsInputSession()) return
-        Log.e(TAG, "Speech error: $error")
-        FileLogger.e(TAG, "Speech error: $error")
+        // Provider errors may echo the request or recognized text; show the detail only to the user.
+        FileLogger.e(TAG, "Speech recognition failed")
         val wasFinishing = finishing
         biBiBackend = null
         biBiConnection = null

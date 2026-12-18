@@ -83,3 +83,9 @@ internal fun withoutCjkSpaces(text: String): String = buildString {
         i = next
     }
 }
+
+/** 先按用户设置接好原文，再让繁体词表识别横跨分段的姓名。 */
+internal fun formatVoiceScript(text: String, keepPauseSpaces: Boolean, traditional: ((String) -> String)?): String {
+    val spaced = if (keepPauseSpaces) text else withoutCjkSpaces(text)
+    return traditional?.invoke(spaced) ?: spaced
+}
